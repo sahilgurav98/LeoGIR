@@ -20,22 +20,66 @@ camera = st.components.v2.component(
     js=(ROOT / "camera.js").read_text(encoding="utf-8"),
 )
 
+# Streamlit Cloud can filter cookies from the initial WebSocket request.
+# Read and verify writes in the same browser origin that runs the app.
+session_storage = st.components.v2.component(
+    "leo_session",
+    html='<span hidden></span>',
+    js="""export default function({parentElement, data, setStateValue}) {
+      const marker = parentElement.querySelector("span");
+      if (marker.done === data.action) return;
+      marker.done = data.action;
+      const key = "leogir.login.v1";
+      try {
+        if (!window.isSecureContext) throw new Error();
+        if (data.action === "save") localStorage.setItem(key, data.ticket);
+        if (data.action === "clear") localStorage.removeItem(key);
+        const stored = localStorage.getItem(key) || "";
+        if (data.action !== "read" && stored !== data.ticket) throw new Error();
+        setStateValue("result", {ok:true, ticket:data.action === "read" ? stored : ""});
+      } catch {
+        setStateValue("result", {ok:false});
+      }
+    }""",
+)
+
+
+def login_storage(action, ticket=""):
+    result = session_storage(key="login_" + action, data=dict(action=action, ticket=ticket),
+                             on_result_change=lambda: None)
+    return result.get("result")
+
+
 def install_metadata():
     st.html("""<script>(()=>{
-  function head(tag, attr, key, value) {
-    let item = document.head.querySelector(tag+'['+attr+'="'+key+'"]');
-    if (!item) {
-      item = document.createElement(tag);
+  const assets = new URL("./app/static/", location.href);
+  function install(doc) {
+    function set(tag, key, value) {
+      const attr = tag === "link" ? "rel" : "name";
+      const field = tag === "link" ? "href" : "content";
+      const selector = tag+'['+attr+'="'+key+'"]';
+      const item = doc.head.querySelector(selector) || doc.createElement(tag);
       item.setAttribute(attr, key);
-      item.setAttribute(tag === "link" ? "href" : "content", tag === "link" ? new URL(value, location.href).href : value);
-      document.head.appendChild(item);
+      if (item.getAttribute(field) !== value) item.setAttribute(field, value);
+      if (!item.isConnected) doc.head.appendChild(item);
     }
+    const lion = new URL("axis-192.png?v=lion-2", assets).href;
+    set("link","manifest",new URL("manifest.json?v=lion-2", assets).href);
+    set("link","apple-touch-icon",lion);
+    set("link","icon",lion);
+    set("meta","application-name","LeoGIR");
+    set("meta","apple-mobile-web-app-title","LeoGIR");
+    set("meta","apple-mobile-web-app-capable","yes");
+    set("meta","mobile-web-app-capable","yes");
+    set("meta","theme-color","#0b0b0d");
   }
-  head("link","rel","manifest","./app/static/manifest.json");
-  head("link","rel","apple-touch-icon","./app/static/axis-192.png");
-  head("meta","name","apple-mobile-web-app-capable","yes");
-  head("meta","name","apple-mobile-web-app-title","LeoGIR");
-  head("meta","name","theme-color","#0b0b0d");
+  install(document);
+  // Community Cloud wraps the app. Phones install the outer page.
+  if (window.top !== window && location.pathname.startsWith("/~/+/")) {
+    try {
+      install(window.top.document);
+    } catch { /* Cross-origin embeds control their own install metadata. */ }
+  }
     })()</script>""", unsafe_allow_javascript=True)
 
 
@@ -100,6 +144,62 @@ def process_packet(job, packet):
             break
 
 
+voice_picker = st.components.v2.component(
+    "leo_voice",
+    html="""<small style="display:block;margin-bottom:5px"></small>
+    <select aria-label="Device voice" style="width:100%;padding:7px;border-radius:6px;background:#242428;color:white" hidden></select>""",
+    js=r"""export default function({parentElement, data}) {
+      const synth = window.speechSynthesis;
+      const label = parentElement.querySelector("small");
+      const menu = parentElement.querySelector("select");
+      if (!synth) {
+        label.textContent = "Speech unavailable in this browser.";
+        return;
+      }
+      const preference = data.choice;
+      window.leoVoices ||= {};
+      // Browsers expose voice names without a standard gender field.
+      const names = {
+        Male: /\b(male|david|mark|guy|ryan|george|ravi|prabhat|andrew|brian|daniel|alex|fred|james|aaron|oliver|arthur|rishi|lee)\b/i,
+        Female: /\b(female|zira|hazel|aria|jenny|sonia|heera|neerja|ava|emma|samantha|victoria|karen|moira|tessa|veena|susan|allison|serena)\b/i
+      };
+      function update() {
+        const english = synth.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang));
+        const matches = english.filter(v => names[preference]?.test(v.name));
+        // Keep anonymous Android voices distinct when the engine lists more than one.
+        const neutral = english.filter(v => !names.Male.test(v.name) && !names.Female.test(v.name));
+        const fallback = preference === "Male" ? neutral[neutral.length - 1] : neutral[0];
+        const preferred = preference === "Auto" ? english : matches;
+        const automatic = preferred.find(v => /natural|enhanced|premium/i.test(v.name))
+                       || preferred.find(v => v.lang === navigator.language) || preferred[0]
+                       || fallback || english[0];
+        const previous = window.leoVoices[preference]?.manual;
+        menu.replaceChildren(new Option("Automatic selection", ""));
+        english.forEach(v => menu.add(new Option(v.name, v.voiceURI)));
+        menu.hidden = preference === "Auto" || english.length < 2;
+        menu.value = previous || "";
+        function choose() {
+          const manual = english.find(v => v.voiceURI === menu.value);
+          const voice = manual || automatic;
+          const adjust = !manual && preference !== "Auto" && !matches.length;
+          window.leoVoices[preference] = {voice, adjust, manual:manual?.voiceURI};
+          label.textContent = (voice?.name || "Device default") +
+            (adjust ? " · Pitch fallback (no identified match)" : "");
+        }
+        choose();
+        menu.onchange = () => {
+          clearTimeout(window.leoVoiceTimer);
+          synth.cancel();
+          choose();
+        };
+      }
+      update();
+      synth.addEventListener("voiceschanged",update);
+      return () => synth.removeEventListener("voiceschanged",update);
+    }""",
+)
+
+
 def stop_browser():
     st.html("<script>clearTimeout(window.leoVoiceTimer); window.speechSynthesis?.cancel()</script>",
             unsafe_allow_javascript=True)
@@ -117,20 +217,16 @@ def speak_browser(text, interrupt=False, preference="Auto"):
       else if (synth.speaking || synth.pending) return;
       const preference = '""" + choice + r"""';
       const bytes = Uint8Array.from(atob('""" + encoded + r"""'), c => c.charCodeAt(0));
-      // Browsers expose voice names without a standard gender field.
-      const names = {
-        Male: /\b(male|david|mark|guy|ryan|george|ravi|prabhat|andrew|brian|daniel|alex|fred|james|aaron|oliver|arthur|rishi|lee)\b/i,
-        Female: /\b(female|zira|hazel|aria|jenny|sonia|heera|neerja|ava|emma|samantha|victoria|karen|moira|tessa|veena|susan|allison|serena)\b/i
-      };
       function speak() {
-        const english = synth.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang));
-        const matches = english.filter(v => names[preference]?.test(v.name));
-        const voices = matches.length ? matches : english;
-        const voice = voices.find(v => /natural|enhanced|premium/i.test(v.name))
-                   || voices.find(v => v.lang === navigator.language) || voices[0];
+        const selection = window.leoVoices?.[preference];
+        const voice = selection?.voice;
         const message = new SpeechSynthesisUtterance(new TextDecoder().decode(bytes));
         if (voice) message.voice = voice;
         message.lang = voice?.lang || 'en-US';
+        // A single installed voice cannot provide two distinct speakers.
+        if (!voice || selection.adjust) {
+          message.pitch = preference === "Male" ? 0.72 : preference === "Female" ? 1.15 : 1;
+        }
         message.rate = 0.92;
         message.volume = 1;
         synth.speak(message);

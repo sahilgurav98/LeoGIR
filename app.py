@@ -22,10 +22,10 @@ from coach import CUES, advice, answer, history, local_plans, speak, speech_text
 from journal import daily_stats, by_day, manual_set, day_report, progress
 from movement import EXERCISES, GROUPS, VIEWS, KNEE, HIP, ELBOW
 from workout import Workout, clip_preview
-from browser import install_metadata, preview, speak_browser, stop_browser
+from browser import voice_picker, login_storage, install_metadata, preview, speak_browser, stop_browser
 
 ROOT = Path(__file__).parent
-st.set_page_config(page_title="LeoGIR · Grind It Right", page_icon=str(ROOT/"static/axis-192.png"), layout="wide")
+st.set_page_config(page_title="LeoGIR", page_icon=str(ROOT/"static/axis-192.png"), layout="wide")
 # A hosted visitor must never open the server webcam or read its local database.
 host = urlparse("//" + st.context.headers.get("Host", "localhost")).hostname
 REMOTE = os.getenv("AXIS_BROWSER") == "1" or sys.platform != "win32" or host not in {"localhost", "127.0.0.1", "::1"}
@@ -568,7 +568,9 @@ def welcome():
             else:
                 if remember:
                     s.session_key = accounts.remember(s.account)
-                    s.write_cookie = s.session_key
+                else:
+                    s.session_key = None
+                    s.clear_login = True
                 st.rerun()
 
 
@@ -584,7 +586,8 @@ def logout():
         if job:
             job.folder.cleanup()
     s.clear()
-    s.write_cookie = ""
+    s.session_key = None
+    s.clear_login = True
     s.stop_browser = REMOTE
     if failed:
         s.logout_warning = True
@@ -684,17 +687,38 @@ def trends():
 
 st.html(ROOT/"theme.css")
 install_metadata()
-# Streamlit's cookie snapshot comes from the initial connection. Read it once
-# so a sign-out rerun cannot restore the old browser session.
 if CONFIGURED and "session_key" not in s:
-    key = st.context.cookies.get(accounts.COOKIE)
-    s.account = accounts.restore(key)
-    s.session_key = key if s.account else None
-if "write_cookie" in s:
-    key = s.pop("write_cookie")
-    lifetime = accounts.SESSION_SECONDS if key else 0
-    st.html(f"""<script>document.cookie="{accounts.COOKIE}={key}; Path=/; Max-Age={lifetime}; Secure; SameSite=Lax"</script>""",
-            unsafe_allow_javascript=True)
+    result = login_storage("read")
+    if result is None:
+        st.caption("Checking saved sign-in…")
+        if st.button("Continue to sign in"):
+            s.session_key = None
+            st.rerun()
+        st.stop()
+    ticket = result.get("ticket")
+    try:
+        s.session_key, s.account = accounts.open_ticket(ticket)
+    except accounts.AccountError:
+        st.warning("Could not restore your session. Retry or sign in again.")
+        if st.button("Retry"):
+            st.rerun()
+        if st.button("Sign in again"):
+            s.session_key = None
+            s.clear_login = True
+            st.rerun()
+        st.stop()
+    if ticket and not s.account:
+        s.clear_login = True
+    if not result["ok"]:
+        s.storage_error = True
+
+if s.get("clear_login"):
+    result = login_storage("clear")
+    if result is not None:
+        s.clear_login = False
+        s.storage_error = not result["ok"]
+if s.get("storage_error"):
+    st.warning("Browser storage is blocked. Allow site data to keep your sign-in after a refresh.")
 if s.get("session_key") and accounts.restore(s.session_key) is not s.account:
     if not s.job or s.job.done:
         cancel_audio()
@@ -709,19 +733,22 @@ if s.pop("stop_browser", False):
 if s.pop("logout_warning",False):
     st.warning("This tab was cleared. Supabase could not confirm token revocation.")
 if not s.account and (CONFIGURED or REMOTE or any(os.getenv(k) for k in accounts.SETTINGS)):
-    welcome()
+    with st.container():
+        welcome()
     st.stop()
 if "next_page" in s:
     go(s.pop("next_page"))
 active = s.job is not None and not s.job.done
 with st.sidebar:
-    st.html('<div class="ax-brand"><img src="/app/static/axis-192.png" alt="">LeoGIR</div>')
+    st.html('<div class="ax-brand"><img src="./app/static/axis-192.png?v=lion-2" alt="">LeoGIR</div>')
     st.radio("Workspace", ["Home","My day","Live workout","Video analysis","Progress","AI coach","History"],
              key="page", disabled=active, label_visibility="collapsed")
     st.divider()
     st.toggle("Spoken feedback", key="voice", on_change=cancel_audio)
     st.selectbox("Coach voice", ["Auto", "Male", "Female"], key="voice_choice",
-                 on_change=cancel_audio, help="Uses an available device voice. Falls back to Auto if no match is found.")
+                 on_change=cancel_audio, help="Pick a device voice if needed. If no match is available, LeoGIR adjusts the pitch.")
+    if REMOTE:
+        voice_picker(key="voice_picker", data={"choice":s.voice_choice})
     if s.voice and not active and st.button("Preview voice", width="stretch"):
         play("Ready for your next set? Let's go.", interrupt=True)
     if s.voice or s.speech or s.get("read_reply") or REMOTE:
@@ -748,6 +775,15 @@ with st.sidebar:
         except accounts.AccountError as error:
             st.error(str(error))
             st.stop()
+    # Write only after sign-in or token rotation, never on each camera update.
+    if s.get("session_key") and s.get("stored_refresh") != s.account["refresh"]:
+        ticket = accounts.make_ticket(s.session_key, s.account)
+        result = login_storage("save", ticket)
+        if result is not None:
+            s.stored_refresh = s.account["refresh"]
+            s.storage_error = not result["ok"]
+            if s.storage_error:
+                st.warning("Could not save sign-in on this device.")
     if not s.loaded:
         try:
             if s.account:

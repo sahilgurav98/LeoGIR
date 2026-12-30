@@ -28,6 +28,16 @@ class Tests(unittest.TestCase):
     def test_sign_in_and_out(self):
         from streamlit.testing.v1 import AppTest
         credentials = dict(name="demo", access="fake",refresh="fake",expires=9999999999)
+        browser_data = {}
+
+        def storage(action, ticket=""):
+            import streamlit as st
+            st.empty()  # Keep the browser component position in the test layout.
+            if action != "read":
+                browser_data["ticket"] = ticket
+            return {"ok":True, "ticket":browser_data.get("ticket", "")}
+
+        self.enterContext(patch("browser.login_storage", side_effect=storage))
         with patch.object(accounts, "authenticate", return_value=credentials), \
              patch.object(accounts, "load_log", return_value=([],{})), \
              patch.object(accounts, "sign_out"), patch.object(coach, "history") as local:
@@ -43,18 +53,16 @@ class Tests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(app.session_state["account"]["name"], "demo")
             key = app.session_state["session_key"]
-            cookie = next(e.proto.body for e in app.get("html") if "document.cookie=" in e.proto.body)
-            self.assertIn(accounts.COOKIE + "=" + key, cookie)
-            self.assertNotIn("fake", cookie)
-            import streamlit as st
-            with patch.object(type(st.context), "cookies", {accounts.COOKIE:key}):
-                reopened = AppTest.from_file("app.py", default_timeout=60).run()
-                self.assertFalse(reopened.exception)
-                self.assertEqual(reopened.session_state["account"]["name"], "demo")
+            self.assertTrue(browser_data["ticket"])
+            self.assertNotIn("fake", browser_data["ticket"])
+            reopened = AppTest.from_file("app.py", default_timeout=60).run()
+            self.assertFalse(reopened.exception)
+            self.assertEqual(reopened.session_state["account"]["name"], "demo")
             app.sidebar.button[0].click().run()
             self.assertFalse(app.exception)
             self.assertIsNone(app.session_state["account"])
             self.assertIsNone(accounts.restore(key))
+            self.assertFalse(browser_data["ticket"])
             reopened.run()
             self.assertIsNone(reopened.session_state["account"])
             local.assert_not_called()
@@ -68,6 +76,26 @@ class Tests(unittest.TestCase):
             self.assertEqual(accounts.restore(key)["name"], "demo")
             clock.return_value += 1
             self.assertIsNone(accounts.restore(key))
+
+    @patch.dict(os.environ, SUPABASE_URL="https://abc.supabase.co", SUPABASE_SECRET_KEY="test-only")
+    @patch("accounts.request")
+    def test_restart_and_ticket_validation(self, request):
+        account = dict(name="demo", refresh="old", access="private")
+        key = accounts.remember(account)
+        self.addCleanup(accounts.forget, key)
+        ticket = accounts.make_ticket(key, account)
+        accounts.forget(key)  # Simulate an empty server after a restart.
+        self.assertEqual(accounts.open_ticket("tampered" + ticket), (None, None))
+        with patch.object(accounts, "time", return_value=account["until"]):
+            self.assertEqual(accounts.open_ticket(ticket), (None, None))
+        request.assert_not_called()
+        request.return_value = dict(access_token="access", refresh_token="new", expires_in=3600)
+        restored_key, restored = accounts.open_ticket(ticket)
+        self.assertEqual(restored_key, key)
+        self.assertEqual(restored["refresh"], "new")
+        self.assertEqual(restored["until"], account["until"])
+        self.assertIs(accounts.open_ticket(ticket)[1], restored)
+        request.assert_called_once_with("auth/v1/token?grant_type=refresh_token", {"refresh_token":"old"})
 
     def test_journal(self):
         day = "2026-12-30"
@@ -291,6 +319,15 @@ class Tests(unittest.TestCase):
                 engine.GetVoices.assert_called_once_with("Gender=" + choice, "Language=409")
                 self.assertIs(engine.Voice, engine.GetVoices.return_value.Item.return_value)
 
+    def test_missing_windows_voice(self):
+        from threading import Event
+        modules = {"pythoncom":MagicMock(), "win32com":MagicMock(), "win32com.client":MagicMock()}
+        engine = modules["win32com"].client.Dispatch.return_value
+        engine.GetVoices.return_value.Count = 0
+        with patch.dict("sys.modules", modules):
+            coach.speak("A & B", Event(), "Male")
+            engine.Speak.assert_called_once_with('<pitch middle="-5">A &amp; B</pitch>', 9)
+
     def test_voice_stop_and_account_status(self):
         from streamlit.testing.v1 import AppTest
         with tempfile.TemporaryDirectory() as folder, patch.object(coach,"DB",Path(folder)/"test.db"):
@@ -302,6 +339,18 @@ class Tests(unittest.TestCase):
             self.assertFalse(app.session_state["voice"])
             self.assertEqual(app.session_state["voice_choice"], "Female")
             self.assertFalse(app.exception)
+
+    def test_install_manifest(self):
+        import json
+        manifest = json.loads(Path("static/manifest.json").read_text())
+        self.assertEqual(manifest["name"], "LeoGIR")
+        self.assertEqual(manifest["short_name"], "LeoGIR")
+        self.assertEqual(manifest["start_url"], "/")
+        self.assertEqual({icon["sizes"] for icon in manifest["icons"]}, {"192x192", "512x512"})
+        for icon in manifest["icons"]:
+            path = Path("static") / icon["src"].split("?")[0]
+            height, width = cv2.imread(str(path)).shape[:2]
+            self.assertEqual(icon["sizes"], f"{width}x{height}")
 
     def test_bundled_model(self):
         from zipfile import ZipFile

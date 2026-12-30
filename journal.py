@@ -1,5 +1,4 @@
 """Pure calculations for the training log, trends and daily PDF."""
-from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -41,7 +40,6 @@ def progress(item, rows):
 def day_report(day, rows, plan, name):
     selected = [r for r in rows if r["date"][:10] == day]
     stats = daily_stats(selected)
-    totals = by_day(rows)
     stream = BytesIO()
     pdf = Canvas(stream, pagesize=A4)
     pdf.setTitle("LeoGIR | Grind It Right | Training log | " + day)
@@ -79,20 +77,11 @@ def day_report(day, rows, plan, name):
         text(x+10,154,key.upper(),8,gray,"Helvetica-Bold")
         value = stats[key]
         text(x+10,187,"—" if value is None else f"{value:g}",20 if len(str(value))<9 else 15)
-    text(36,239,"Seven-day volume",18,white,"Times-Bold")
-    text(558,238,"EXTERNAL LOAD  /  KG",8,gray,right=True)
-    end = date.fromisoformat(day)
-    days = [str(end-timedelta(days=i)) for i in reversed(range(7))]
-    volumes = [totals.get(d,{}).get("Volume (kg)",0) for d in days]
-    peak = max(volumes) or 1
-    for i, (d, v) in enumerate(zip(days,volumes)):
-        x = 47+i*75
-        bar = max(1, 63*v/peak)
-        rect(x,337-bar,47,bar,red if d==day else "#62626d")
-        text(x,330-bar,f"{v:g}",9)
-        text(x,353,d[5:],9,gray)
-    text(36,379,"Volume = external kg × logged reps. Only camera-scored attempts contribute to form.",9,gray)
-    y = 411
+    text(36,222,"Volume = external kg x logged reps. Form includes only camera-scored attempts.",9,gray)
+    y = 259
+    if not selected:
+        text(36,y,"No sets logged for this date.",11,gray)
+        y += 38
     sections = [
         ("Logged sets", ["Exercise","Source","Reps","Load","Form"],
          [[r["exercise"], r["mode"], r["total"], f"{r.get('kg',0):g} kg",

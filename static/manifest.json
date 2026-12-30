@@ -1,14 +1,14 @@
 {
-  "name": "LeoGIR — Grind It Right",
+  "name": "LeoGIR",
   "short_name": "LeoGIR",
-  "id": "../../",
-  "start_url": "../../",
-  "scope": "../../",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#0b0b0d",
   "theme_color": "#0b0b0d",
   "icons": [
-    {"src":"axis-192.png","sizes":"192x192","type":"image/png"},
-    {"src":"axis-512.png","sizes":"512x512","type":"image/png"}
+    {"src":"axis-192.png?v=lion-2","sizes":"192x192","type":"image/png","purpose":"any"},
+    {"src":"axis-512.png?v=lion-2","sizes":"512x512","type":"image/png","purpose":"any"}
   ]
 }
