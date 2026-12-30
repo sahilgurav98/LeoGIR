@@ -101,25 +101,41 @@ def process_packet(job, packet):
 
 
 def stop_browser():
-    st.html("<script>window.speechSynthesis?.cancel()</script>", unsafe_allow_javascript=True)
+    st.html("<script>clearTimeout(window.leoVoiceTimer); window.speechSynthesis?.cancel()</script>",
+            unsafe_allow_javascript=True)
 
 
-def speak_browser(text, interrupt=False):
+def speak_browser(text, interrupt=False, preference="Auto"):
     # Encode text so the script cannot interpret model output as markup.
     encoded = base64.b64encode(text.encode()).decode()
-    st.html("""<script>(() => {
+    choice = preference if preference in ("Male", "Female") else "Auto"
+    st.html(r"""<script>(() => {
       const synth = window.speechSynthesis;
       if (!synth) return;
+      clearTimeout(window.leoVoiceTimer);
       if (""" + ("true" if interrupt else "false") + """) synth.cancel();
       else if (synth.speaking || synth.pending) return;
-      const bytes = Uint8Array.from(atob('""" + encoded + """'), c => c.charCodeAt(0));
-      const message = new SpeechSynthesisUtterance(new TextDecoder().decode(bytes));
-      const english = synth.getVoices().filter(v => v.lang.startsWith('en'));
-      const voice = english.find(v => /natural|enhanced|premium/i.test(v.name))
-                 || english.find(v => v.lang === navigator.language) || english[0];
-      if (voice) message.voice = voice;
-      message.lang = voice?.lang || 'en-US';
-      message.rate = 0.92;
-      message.volume = 1;
-      synth.speak(message);
+      const preference = '""" + choice + r"""';
+      const bytes = Uint8Array.from(atob('""" + encoded + r"""'), c => c.charCodeAt(0));
+      // Browsers expose voice names without a standard gender field.
+      const names = {
+        Male: /\b(male|david|mark|guy|ryan|george|ravi|prabhat|andrew|brian|daniel|alex|fred|james|aaron|oliver|arthur|rishi|lee)\b/i,
+        Female: /\b(female|zira|hazel|aria|jenny|sonia|heera|neerja|ava|emma|samantha|victoria|karen|moira|tessa|veena|susan|allison|serena)\b/i
+      };
+      function speak() {
+        const english = synth.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang));
+        const matches = english.filter(v => names[preference]?.test(v.name));
+        const voices = matches.length ? matches : english;
+        const voice = voices.find(v => /natural|enhanced|premium/i.test(v.name))
+                   || voices.find(v => v.lang === navigator.language) || voices[0];
+        const message = new SpeechSynthesisUtterance(new TextDecoder().decode(bytes));
+        if (voice) message.voice = voice;
+        message.lang = voice?.lang || 'en-US';
+        message.rate = 0.92;
+        message.volume = 1;
+        synth.speak(message);
+      }
+      // Some phones populate the voice list just after the first request.
+      if (synth.getVoices().length) speak();
+      else window.leoVoiceTimer = setTimeout(speak, 350);
     })()</script>""", unsafe_allow_javascript=True)

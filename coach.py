@@ -130,12 +130,17 @@ def answer(question, row, saved):
     return advice(row)
 
 
-def speak(text, cancel):
+def speak(text, cancel, preference="Auto"):
     import pythoncom
     import win32com.client
     pythoncom.CoInitialize()
     try:
         voice = win32com.client.Dispatch("SAPI.SpVoice")
+        if preference in ("Male", "Female"):
+            # SAPI supports a gender filter. Leave the default voice if unavailable.
+            matches = voice.GetVoices("Gender=" + preference, "Language=409")
+            if matches.Count:
+                voice.Voice = matches.Item(0)
         voice.Rate = -1
         voice.Volume = 100
         if not cancel.is_set():

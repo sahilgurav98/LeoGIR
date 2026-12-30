@@ -42,10 +42,32 @@ class Tests(unittest.TestCase):
             app.button[0].click().run()
             self.assertFalse(app.exception)
             self.assertEqual(app.session_state["account"]["name"], "demo")
+            key = app.session_state["session_key"]
+            cookie = next(e.proto.body for e in app.get("html") if "document.cookie=" in e.proto.body)
+            self.assertIn(accounts.COOKIE + "=" + key, cookie)
+            self.assertNotIn("fake", cookie)
+            import streamlit as st
+            with patch.object(type(st.context), "cookies", {accounts.COOKIE:key}):
+                reopened = AppTest.from_file("app.py", default_timeout=60).run()
+                self.assertFalse(reopened.exception)
+                self.assertEqual(reopened.session_state["account"]["name"], "demo")
             app.sidebar.button[0].click().run()
             self.assertFalse(app.exception)
             self.assertIsNone(app.session_state["account"])
+            self.assertIsNone(accounts.restore(key))
+            reopened.run()
+            self.assertIsNone(reopened.session_state["account"])
             local.assert_not_called()
+
+    def test_remembered_session_expires(self):
+        with patch.object(accounts, "time", return_value=100) as clock:
+            key = accounts.remember({"name":"demo"})
+            self.addCleanup(accounts.forget, key)
+            self.assertIsNone(accounts.restore(key + "other"))
+            clock.return_value += accounts.SESSION_SECONDS - 1
+            self.assertEqual(accounts.restore(key)["name"], "demo")
+            clock.return_value += 1
+            self.assertIsNone(accounts.restore(key))
 
     def test_journal(self):
         day = "2026-12-30"
@@ -257,14 +279,28 @@ class Tests(unittest.TestCase):
             coach.speak(text,cancel)
         engine.Speak.assert_called_with("",3)
 
+    def test_windows_voice_choice(self):
+        from threading import Event
+        modules = {"pythoncom":MagicMock(), "win32com":MagicMock(), "win32com.client":MagicMock()}
+        with patch.dict("sys.modules", modules):
+            for choice in ("Male", "Female"):
+                engine = Mock()
+                modules["win32com"].client.Dispatch.return_value = engine
+                engine.GetVoices.return_value.Count = 1
+                coach.speak("Rep one", Event(), choice)
+                engine.GetVoices.assert_called_once_with("Gender=" + choice, "Language=409")
+                self.assertIs(engine.Voice, engine.GetVoices.return_value.Item.return_value)
+
     def test_voice_stop_and_account_status(self):
         from streamlit.testing.v1 import AppTest
         with tempfile.TemporaryDirectory() as folder, patch.object(coach,"DB",Path(folder)/"test.db"):
             app = AppTest.from_file("app.py",default_timeout=60).run()
             self.assertTrue(any("SUPABASE_URL" in code.value for code in app.sidebar.code))
             app.sidebar.toggle[0].set_value(True).run()
+            app.selectbox(key="voice_choice").set_value("Female").run()
             app.button(key="stop_sidebar").click().run()
             self.assertFalse(app.session_state["voice"])
+            self.assertEqual(app.session_state["voice_choice"], "Female")
             self.assertFalse(app.exception)
 
     def test_bundled_model(self):

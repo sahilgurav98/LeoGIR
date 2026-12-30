@@ -126,14 +126,14 @@ def stop_voice():
 def play(text, interrupt=False):
     text = speech_text(text)
     if REMOTE:
-        speak_browser(text, interrupt)
+        speak_browser(text, interrupt, s.voice_choice)
         return
     if s.speech and not s.speech.done():
         if not interrupt:
             return
         s.cancel_audio.set()
     s.cancel_audio = Event()
-    s.speech = workers().submit(speak, text, s.cancel_audio)
+    s.speech = workers().submit(speak, text, s.cancel_audio, s.voice_choice)
 
 
 def live_cue(job, row):
@@ -554,6 +554,9 @@ def welcome():
         password = st.text_input("Password", type="password", autocomplete="new-password" if new else "current-password")
         if new:
             st.caption("Use 3–24 letters, digits or underscores for your username and at least 12 characters for your password.")
+        else:
+            remember = st.checkbox("Keep me signed in for 8 hours", value=True,
+                                   help="Turn this off on a shared device.")
         if st.form_submit_button(mode, type="primary", width="stretch"):
             try:
                 s.account = accounts.authenticate(name, password, email)
@@ -563,11 +566,15 @@ def welcome():
             if new:
                 st.success("Check your email for a confirmation link. Then sign in with your username.")
             else:
+                if remember:
+                    s.session_key = accounts.remember(s.account)
+                    s.write_cookie = s.session_key
                 st.rerun()
 
 
 def logout():
     cancel_audio()
+    accounts.forget(s.get("session_key"))
     failed = False
     try:
         accounts.sign_out(s.account)
@@ -577,6 +584,7 @@ def logout():
         if job:
             job.folder.cleanup()
     s.clear()
+    s.write_cookie = ""
     s.stop_browser = REMOTE
     if failed:
         s.logout_warning = True
@@ -676,6 +684,26 @@ def trends():
 
 st.html(ROOT/"theme.css")
 install_metadata()
+# Streamlit's cookie snapshot comes from the initial connection. Read it once
+# so a sign-out rerun cannot restore the old browser session.
+if CONFIGURED and "session_key" not in s:
+    key = st.context.cookies.get(accounts.COOKIE)
+    s.account = accounts.restore(key)
+    s.session_key = key if s.account else None
+if "write_cookie" in s:
+    key = s.pop("write_cookie")
+    lifetime = accounts.SESSION_SECONDS if key else 0
+    st.html(f"""<script>document.cookie="{accounts.COOKIE}={key}; Path=/; Max-Age={lifetime}; Secure; SameSite=Lax"</script>""",
+            unsafe_allow_javascript=True)
+if s.get("session_key") and accounts.restore(s.session_key) is not s.account:
+    if not s.job or s.job.done:
+        cancel_audio()
+        s.clear()
+        s.session_key = None
+        s.expired = True
+        st.rerun()
+if s.pop("expired", False):
+    st.info("Your session ended. Sign in again to continue.")
 if s.pop("stop_browser", False):
     stop_browser()
 if s.pop("logout_warning",False):
@@ -692,6 +720,10 @@ with st.sidebar:
              key="page", disabled=active, label_visibility="collapsed")
     st.divider()
     st.toggle("Spoken feedback", key="voice", on_change=cancel_audio)
+    st.selectbox("Coach voice", ["Auto", "Male", "Female"], key="voice_choice",
+                 on_change=cancel_audio, help="Uses an available device voice. Falls back to Auto if no match is found.")
+    if s.voice and not active and st.button("Preview voice", width="stretch"):
+        play("Ready for your next set? Let's go.", interrupt=True)
     if s.voice or s.speech or s.get("read_reply") or REMOTE:
         st.button("Stop voice", key="stop_sidebar", on_click=stop_voice,
                   help="Stop playback and mute automatic cues until you turn them on again.")

@@ -1,11 +1,41 @@
-"""Supabase Auth and user-scoped PostgREST requests. Never cache a user's tokens globally."""
+"""Supabase Auth, short-lived sign-in sessions and user-scoped requests."""
 import os
 import re
+import secrets
+from threading import Lock
 from time import time
 
 import requests
 
 SETTINGS = ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SECRET_KEY")
+SESSION_SECONDS = 8 * 60 * 60
+COOKIE = "__Host-leogir-session"
+# This process holds the credentials. Only a random lookup key goes to the browser.
+_sessions = {}
+_session_lock = Lock()
+
+
+def remember(account):
+    key = secrets.token_urlsafe(32)
+    account["until"] = time() + SESSION_SECONDS
+    account["refresh_lock"] = Lock()
+    with _session_lock:
+        _sessions[key] = account
+    return key
+
+
+def restore(key):
+    now = time()
+    with _session_lock:
+        for old in list(_sessions):
+            if _sessions[old]["until"] <= now:
+                del _sessions[old]
+        return _sessions.get(key)
+
+
+def forget(key):
+    with _session_lock:
+        _sessions.pop(key, None)
 
 
 class AccountError(Exception):
@@ -61,10 +91,14 @@ def authenticate(name, password, email=None):
 
 
 def access(account):
-    if account["expires"] < time()+60:
-        details = request("auth/v1/token?grant_type=refresh_token", {"refresh_token":account["refresh"]})
-        account.update(access=details["access_token"], refresh=details["refresh_token"],
-                       expires=time()+details["expires_in"])
+    if account["expires"] >= time()+60:
+        return account["access"]
+    # Two tabs can share one sign-in. Rotate the refresh token only once.
+    with account.setdefault("refresh_lock", Lock()):
+        if account["expires"] < time()+60:
+            details = request("auth/v1/token?grant_type=refresh_token", {"refresh_token":account["refresh"]})
+            account.update(access=details["access_token"], refresh=details["refresh_token"],
+                           expires=time()+details["expires_in"])
     return account["access"]
 
 
