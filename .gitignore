@@ -1,0 +1,49 @@
+# Local credentials. Keep .streamlit/config.toml in Git.
+.env
+.env.*
+!.env.example
+secrets.toml
+*.pem
+*.key
+
+# Python environments and generated caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+build/
+dist/
+*.egg-info/
+
+# Local workout data, videos and exports
+*.sqlite3*
+*.sqlite
+*.db
+*.db-*
+uploads/
+reports/
+*.mp4
+*.mov
+*.avi
+*.webm
+LeoGIR-*.json
+LeoGIR-*.pdf
+AXIS-*.json
+AXIS-*.pdf
+
+# Bundle the Lite model with the app
+!static/pose.task
+pose.part
+*.zip
+
+# Local tools and logs
+.github/modernize/
+.vscode/
+.idea/
+*.log
+.DS_Store
+Thumbs.db

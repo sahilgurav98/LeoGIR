@@ -1,0 +1,11 @@
+streamlit==1.54.0
+mediapipe==0.10.35
+opencv-contrib-python==4.13.0.92
+numpy==2.2.4
+av==16.1.0
+requests>=2.32,<3
+pywin32>=308; sys_platform == "win32"
+reportlab>=4.2,<5
+tzdata>=2024.1
+pandas>=2.2,<3
+python-dotenv>=1.0,<2
