@@ -21,7 +21,7 @@ import streamlit as st
 from coach import CUES, advice, answer, history, local_plans, speak, speech_text
 from journal import daily_stats, by_day, manual_set, day_report, progress
 from movement import EXERCISES, GROUPS, VIEWS, KNEE, HIP, ELBOW
-from workout import Workout
+from workout import Workout, clip_preview
 from browser import install_metadata, preview, speak_browser, stop_browser
 
 ROOT = Path(__file__).parent
@@ -286,6 +286,10 @@ def monitor():
             if job.paused:
                 cancel_audio()
             if job.browser:
+                job.close_detector()
+                job.server_points = {}
+                job.send_model = job.model_sent = False
+                job.status = "Camera setup"
                 job.resume_id += 1
                 job.reset_countdown()
                 job.counter.reset_motion()
@@ -296,6 +300,7 @@ def monitor():
             job.stop = True
             cancel_audio()
             if job.browser:
+                job.close_detector()
                 job.done = True
                 st.rerun()
         st.caption("Finish to review, restart or leave. Keep this tab open.")
@@ -312,13 +317,21 @@ def results(job, saved):
                                     float(s.get("load_kg",0)), step=0.5, key="result"+job.id)
     if job.frames:
         s.recent[job.id] = row
-    st.subheader("Partial results" if job.stop or job.error else "Workout summary")
+    if job.frames:
+        st.subheader("Partial results" if job.stop or job.error else "Workout summary")
     if row["reps"] and row["reps"][-1]["issues"]:
         st.error("Last rep · " + " · ".join(row["reps"][-1]["issues"]))
     if job.error:
         st.error(job.error)
     if not job.frames:
-        st.info("No frames analyzed. Check setup and retry.")
+        if not job.error:
+            st.info("No frames analyzed. Check setup and retry.")
+        if job.browser and not job.server_tracking and job.error and "MediaPipe" in job.error:
+            st.caption("Server tracking sends small camera images to LeoGIR for analysis. They are not saved to your account.")
+            if st.button("Use server tracking", type="primary"):
+                s.setup["server_tracking"] = True
+                start()
+                st.rerun()
         st.button("Retry", on_click=start)
         if st.button("Back to setup"):
             job.folder.cleanup()
@@ -327,8 +340,11 @@ def results(job, saved):
         return
     if not job.live and job.output.exists() and not job.error:
         with st.columns([2,1])[0]:
-            st.video(str(job.output))
-            st.download_button("Download annotated MP4", job.output.read_bytes(), "LeoGIR.mp4", "video/mp4")
+            video = job.output.read_bytes()
+            st.video(video)
+            st.download_button("Download annotated MP4", video, "LeoGIR.mp4", "video/mp4")
+    if not job.tracked:
+        st.warning("No matching joints detected. Try a wider view or select Auto for the side.")
     details(row)
     a, b, c = st.columns(3)
     exists = any(item["id"] == row["id"] for item in saved)
@@ -347,11 +363,10 @@ def results(job, saved):
     coach_panel(row)
 
 
-def begin_workout(exercise, side, goal, upload, camera, eco, live, facing, kg):
+def begin_workout(exercise, side, goal, upload, camera, eco, live, facing, kg, server_tracking):
     s.load_kg = kg
-    data = upload.getvalue() if upload else None
-    s.setup = dict(exercise=exercise, side=side, goal=goal, upload=data, camera=camera, eco=eco,
-                   browser=live and REMOTE, facing=facing)
+    s.setup = dict(exercise=exercise, side=side, goal=goal, upload=upload, camera=camera, eco=eco,
+                   browser=live and REMOTE, facing=facing, server_tracking=server_tracking)
     start()
 
 
@@ -400,17 +415,35 @@ def setup(live):
             camera = st.number_input("Camera index", 0, 10, 0)
         if live and REMOTE:
             facing = "user" if st.radio("Camera", ["Front", "Rear"], horizontal=True) == "Front" else "environment"
+    server_tracking = False
+    if live and REMOTE:
+        server_tracking = st.toggle("Use server tracking", help="For phones that cannot run MediaPipe locally.")
+        if server_tracking:
+            st.caption("Small camera images are sent to LeoGIR for analysis. They are not saved to your account.")
     if live:
         st.caption("Hold the start position for three seconds. Red highlights a flagged movement.")
     else:
-        with st.columns([2,1])[0]:
-            st.video(upload, format={"mov":"video/quicktime","avi":"video/x-msvideo","webm":"video/webm"}
-                     .get(upload.name.split(".")[-1].lower(),"video/mp4"))
-        st.caption("Annotated exports are silent.")
+        clip_type = upload.type or "video/mp4"
+        clip_id = upload.file_id
+        upload = upload.getvalue()
+        try:
+            if s.get("preview_id") != clip_id:
+                with st.spinner("Checking video…"):
+                    s.clip_preview = clip_preview(upload)
+                s.preview_id = clip_id
+            frame, fps, duration = s.clip_preview
+        except (ValueError, OSError, RuntimeError, OverflowError):
+            st.error("Cannot read this recording. Try exporting an H.264 MP4 and upload it again.")
+            return
+        st.image(frame, channels="BGR", width=360)
+        length = f"{duration:.1f} s · " if duration > 0 else ""
+        st.caption(f"{length}{fps:.1f} fps · Annotated exports are silent.")
+        if st.checkbox("Play original video"):
+            st.video(upload, format=clip_type)
     if s.get("review") or s.job:
         st.caption("Starting a new set replaces the previous video. Saved statistics stay in History.")
     st.button("Open camera" if live else "Analyze video", type="primary", width="stretch",
-              on_click=begin_workout, args=(exercise, side, goal, upload, camera, eco, live, facing, kg))
+              on_click=begin_workout, args=(exercise, side, goal, upload, camera, eco, live, facing, kg, server_tracking))
 
 
 @st.cache_data(show_spinner=False)

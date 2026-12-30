@@ -48,7 +48,7 @@ The app uses openai/gpt-oss-20b by default. Set GROQ_MODEL to override. Question
 - iPhone Safari — Open the same link, then Share → Add to Home Screen. Enable Open as Web App when offered.
 - Launch LeoGIR from the lion icon, choose Train live and allow camera access. In Camera & performance, switch between front and rear cameras. Use the browser menu or the top-left sidebar control for navigation.
 
-This is an online web app. It needs an active server and internet connection. Browser permissions and installation support vary. Hosted live mode loads the MediaPipe runtime from jsDelivr and the bundled model from Streamlit, processes frames on the device and sends landmark coordinates to Streamlit. Video analysis uploads the recording to a temporary server directory. Signed-in users save plans and sets to Supabase. Chat, unsaved sets and temporary clips stay session-scoped. Browser refresh requires signing in again. Browser voice playback depends on the available speech service and may require a tap.
+This is an online web app. It needs an active server and internet connection. Browser permissions and installation support vary. By default the browser loads MediaPipe from jsDelivr or unpkg, reads the bundled model from Streamlit and sends only landmark coordinates and timestamps. If the phone cannot start tracking, select **Use server tracking** in live setup or after a loading error. This sends small JPEG frames to the Streamlit server for analysis. Frames are held temporarily and excluded from saved results. Network latency can reduce accuracy. Video analysis uploads the recording to a temporary server directory. Signed-in users save plans and sets to Supabase. Chat, unsaved sets and temporary clips stay session-scoped. Browser refresh requires signing in again. Browser voice playback depends on the available speech service and may require a tap.
 
 ## Local Windows mode
 
@@ -68,7 +68,7 @@ python -m streamlit run app.py --server.address localhost
 
 Open [localhost:8501](http://localhost:8501). If PowerShell blocks activation, use .\.venv\Scripts\python.exe in place of python for the install and run commands. Stop the server with Ctrl+C.
 
-**Bundled model** - Commit static/pose.task with the app. The server reads the [MediaPipe Pose Landmarker Lite model](https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task) directly from this file. The browser fetches the same bytes from Streamlit and requests cache reuse on subsequent workouts. If replacing the weights, change the model version in browser.py.
+**Bundled model** - Commit static/pose.task with the app. The server reads the [MediaPipe Pose Landmarker Lite model](https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task) directly from this file. The browser resolves the model path relative to the running app and checks its size and header. If the URL returns a web page or fails, Streamlit sends the bundled file over the current connection once. If replacing the weights, change the model version in browser.py.
 
 **Optional AI** uses Groq. Set GROQ_API_KEY in the launching shell before starting Streamlit. To avoid typing the key into command history, use the following command. Override GROQ_MODEL if your account uses another tool-capable model. Restart Streamlit after changing variables.
 
@@ -87,7 +87,7 @@ A red border and red joints show a measured form issue. Push-up alignment is che
 Low CPU mode starts enabled. It targets about 10 pose samples per second with a 480-pixel long edge. Turn it off during setup for fast movements or a higher-resolution export. A dedicated virtual environment is recommended because MediaPipe can import TensorFlow if already installed, increasing startup time and memory. LeoGIR does not require a separate TensorFlow installation.
 
 - **Live workout** — Choose the visible anatomical side and goal. Open the camera, then move into frame. After the countdown, establish the starting angle before moving. Pause discards only the ongoing partial motion. Finish early to keep completed attempts, restart or leave.
-- **Video analysis** — Use a constant-frame-rate H.264 MP4 under 120 MB. Select the exercise and review the preview. Analyze, then download the silent annotated MP4 and JSON report. Cancel preserves the processed portion. Large files require memory for both upload and playback.
+- **Video analysis** — Upload MP4, MOV, AVI or WebM under 120 MB. H.264 MP4 is the easiest format to play. The app checks the first frame even if the browser cannot play the original file. Select the exercise and review the preview. Analyze, then download the silent annotated MP4 and JSON report. Cancel preserves the processed portion. Large files require memory for both upload and playback.
 - **History** — Save results before refreshing or closing the tab. Signed-in saves persist in Supabase. Local preview uses workouts.sqlite3. Unsaved sets remain in the current session. Download the annotated video before replacing a workout. Choose Settings in the Streamlit menu for light or dark mode.
 
 ## Checks
@@ -105,3 +105,9 @@ Manual acceptance checks on the target PC
 ## Limits
 
 These presets use 2D angles, fixed thresholds and one selected side. They cannot identify the exercise, assess loading, diagnose injuries or verify overall technique. A flagged movement may reflect camera position, individual range or poor visibility. Thresholds are examples for evaluation, not personal training targets. Score and repetition accuracy require validation on real recordings.
+
+### Hosted smoke test
+
+1. After deployment open [LeoGIR](https://leo-grind-it-right.streamlit.app/) directly in Chrome on a laptop and Android, or Safari on iPhone. Sign in and open a live set. Tap Enable camera if prompted. Check that denying access gives permission guidance and retry after granting access.
+2. Check the skeleton, three-second countdown, warning colors, pause, resume and camera release at Finish. Repeat with Use server tracking enabled. Check that this mode works without loading the browser model.
+3. Upload a portrait phone recording. Check the first frame, exercise selection, Analyze video, summary, downloaded MP4 orientation and playback. If processing fails, record the error, clip format and browser version. Keep credentials and video content out of bug reports.

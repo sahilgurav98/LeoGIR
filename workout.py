@@ -1,4 +1,5 @@
 """One background worker per active workout. No Streamlit calls in the worker."""
+import base64
 import math
 import sys
 import threading
@@ -7,12 +8,14 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from fractions import Fraction
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import av
 import cv2
+import numpy as np
 
 from movement import CounterState, VISIBILITY, MIN_ALIGNMENT, MAX_GAP, angle, statistics
 
@@ -103,9 +106,52 @@ def measure(frame, points, counter, side):
     return values[0], len(values) == 1 or values[1] >= MIN_ALIGNMENT
 
 
+def video_info(container):
+    if not container.streams.video:
+        raise ValueError("No video track found. Choose a recording with a visible picture.")
+    stream = container.streams.video[0]
+    stream.thread_count = 2
+    rate = stream.average_rate or stream.guessed_rate or 30
+    fps = float(rate)
+    if not 1 <= fps <= 240:
+        fps = 30
+    duration = float(stream.duration * stream.time_base) if stream.duration else 0
+    if duration <= 0 and container.duration:
+        duration = container.duration / av.time_base
+    return stream, fps, duration
+
+
+def video_frame(decoded, edge):
+    # Phone clips often store a landscape frame with a portrait rotation tag.
+    scale = min(1, edge / max(decoded.width, decoded.height))
+    w = max(2, int(decoded.width * scale) // 2 * 2)
+    h = max(2, int(decoded.height * scale) // 2 * 2)
+    image = decoded.reformat(width=w, height=h, format="bgr24").to_ndarray()
+    turns = round(decoded.rotation / 90)
+    if turns:
+        image = np.rot90(image, turns)
+    return np.ascontiguousarray(image)
+
+
+def clip_preview(upload):
+    # Read a single frame. The browser may not be able to play the original codec.
+    with av.open(BytesIO(upload)) as container:
+        stream, fps, duration = video_info(container)
+        first = next(container.decode(stream), None)
+        if first is None:
+            raise ValueError("This video has no readable frames.")
+        frame = video_frame(first, ECO_SIZE)
+        return frame, fps, duration
+
+
 class Workout:
-    def __init__(self, exercise, side, goal, upload=None, camera=0, eco=True, browser=False, facing="user"):
+    def __init__(self, exercise, side, goal, upload=None, camera=0, eco=True,
+                 browser=False, facing="user", server_tracking=False):
         self.browser = browser
+        self.server_tracking = server_tracking
+        self.send_model = self.model_sent = False
+        self.server_points = {}
+        self.detector = None
         self.facing = facing
         self.last_sample = None
         self.resume_id = 0
@@ -126,7 +172,7 @@ class Workout:
         self.counter = CounterState(exercise)
         self.id = uuid4().hex
         self.date = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(timespec="seconds")
-        self.status = "Loading pose model"
+        self.status = "Camera setup" if browser else "Loading pose model"
         self.error = None
         self.frame = None
         self.progress = self.elapsed = self.frames = self.tracked = 0
@@ -141,42 +187,48 @@ class Workout:
                     tracking=round(100*self.tracked/max(1, self.frames)),
                     reps=reps, **statistics(reps))
 
+    def open_detector(self):
+        with model_lock:
+            mp, options = load_model()
+        return mp.tasks.vision.PoseLandmarker.create_from_options(options)
+
+    def close_detector(self):
+        if self.detector is not None:
+            self.detector.close()
+            self.detector = None
+
+    def server_sample(self, jpeg, stamp):
+        # This mode is opt-in. Keep only the current small camera frame in memory.
+        if len(jpeg) > 250000:
+            raise ValueError("Camera sample too large.")
+        raw = base64.b64decode(jpeg, validate=True)
+        frame = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if frame is None or max(frame.shape) > 640:
+            raise ValueError("Invalid camera sample.")
+        if self.detector is None:
+            self.detector = self.open_detector()
+        points = landmarks(frame, self.detector, stamp)
+        h, w = frame.shape[:2]
+        self.server_points = {str(i): [x/w, y/h] for i, (x,y) in points.items()}
+        self.track(points, stamp/1000)
+
     def run(self):
-        capture = output = None
         try:
-            with model_lock:
-                mp, options = load_model()
-            if self.stop:
-                return
-            self.status = "Opening camera" if self.live else "Reading video"
-            capture = cv2.VideoCapture(self.source)
-            if not capture.isOpened():
-                raise RuntimeError("Check camera access, index and other camera apps." if self.live
-                                   else "Cannot open video. Try an H.264 MP4.")
-            if self.live and self.eco:
-                capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                capture.set(cv2.CAP_PROP_FPS, ECO_FPS)
-            if not self.live:
-                output = av.open(str(self.output), "w")
-            # Each workout needs independent tracking history and timestamps.
-            with mp.tasks.vision.PoseLandmarker.create_from_options(options) as detector:
-                self.process(capture, output, detector)
+            with self.open_detector() as detector:
+                if self.stop:
+                    return
+                if self.live:
+                    self.run_camera(detector)
+                else:
+                    self.run_video(detector)
         except Exception as error:
-            self.error = str(error) or "Analysis failed"
+            self.error = str(error) or "Analysis failed. Retry with a shorter clip."
         finally:
-            if capture is not None:
-                capture.release()
             if not self.live:
                 try:
                     Path(self.source).unlink(missing_ok=True)
                 except OSError:
                     pass  # TemporaryDirectory retries cleanup after playback.
-            if output is not None:
-                try:
-                    output.close()
-                except Exception as error:
-                    self.error = str(error)
             self.done = True
 
     def reset_countdown(self):
@@ -236,76 +288,115 @@ class Workout:
                 self.status = "Turn sideways to separate joints"
         self.previous = now
 
-    def process(self, capture, output, detector):
-        fps = capture.get(cv2.CAP_PROP_FPS)
-        if not self.live and not 0 < fps <= 240:
-            raise ValueError("Invalid video frame rate. Export a constant-rate MP4.")
-        total = capture.get(cv2.CAP_PROP_FRAME_COUNT)
-        stride = max(1, round(fps / ECO_FPS)) if self.eco and not self.live else 1
-        source_frames = 0
-        max_edge = ECO_SIZE if self.eco else 960
-        last_ms = -1
-        next_frame = 0
-        stream = None
-        while not self.stop:
-            now = time.monotonic()
-            if now - self.heartbeat > DISCONNECT_TIMEOUT:
-                raise RuntimeError("Session disconnected. Processing stopped.")
-            if self.paused:
-                if self.live:
+    def check_session(self):
+        if time.monotonic() - self.heartbeat > DISCONNECT_TIMEOUT:
+            raise RuntimeError("Session disconnected. Processing stopped.")
+
+    def annotate(self, frame, detector, now):
+        points = landmarks(frame, detector, round(now*1000))
+        self.track(points, now, frame)
+        degrees = f"{self.angle:.0f} deg" if self.angle is not None else "--"
+        label = f"{len(self.counter.reps)} reps   {degrees}   {self.warning or self.status}"
+        width = frame.shape[1]
+        banner = (36, 20, 186) if self.warning else (26, 22, 19)
+        cv2.rectangle(frame, (0,0), (width,36), banner, -1)
+        cv2.putText(frame, label, (8,25), cv2.FONT_HERSHEY_SIMPLEX, min(0.7,width/650),
+                    (255,255,255), 1, cv2.LINE_AA)
+        self.frame = frame
+
+    def run_camera(self, detector):
+        self.status = "Opening camera"
+        capture = cv2.VideoCapture(self.camera)
+        try:
+            if not capture.isOpened() and sys.platform == "win32":
+                capture.release()
+                capture = cv2.VideoCapture(self.camera, cv2.CAP_DSHOW)
+            if not capture.isOpened():
+                raise RuntimeError("Check desktop camera access and camera index, or choose Browser camera.")
+            if self.eco:
+                capture.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            next_frame = 0
+            while not self.stop:
+                now = time.monotonic()
+                if now-self.heartbeat > DISCONNECT_TIMEOUT:
+                    raise RuntimeError("Session disconnected. Camera stopped.")
+                if self.paused:
                     self.counter.reset_motion()
                     self.reset_countdown()
                     capture.grab()
-                time.sleep(0.05)
-                continue
-            # Drain faster cameras without converting every captured frame.
-            if self.live and self.eco and now < next_frame:
-                if not capture.grab():
-                    raise RuntimeError("Camera disconnected. Check camera access.")
-                continue
-            if not self.live and source_frames % stride:
-                if capture.grab():
-                    source_frames += 1
-                    self.elapsed = source_frames / fps
+                    time.sleep(.05)
                     continue
-            ok, frame = capture.read()
-            if not ok:
-                if self.live:
-                    raise RuntimeError("Camera disconnected. Check permissions and reconnect.")
-                if not self.frames or source_frames + 2 < total:
-                    raise RuntimeError("Video ended unexpectedly. Try re-exporting it.")
-                break
-            height, width = frame.shape[:2]
-            source_frames += 1
-            scale = min(1, max_edge/max(width, height))
-            size = (int(width*scale)//2*2, int(height*scale)//2*2)
-            if size != (width, height):
-                frame = cv2.resize(frame, size)
-            timestamp = now if self.live else (source_frames-1)/fps
-            last_ms = max(last_ms + 1, round(timestamp * 1000))
-            next_frame = timestamp + 1/ECO_FPS
-            points = landmarks(frame, detector, last_ms)
-            self.track(points, now if self.live else source_frames/fps, frame)
-            value = self.angle
-            degrees = f"{value:.0f} deg" if value is not None else "--"
-            label = f"{len(self.counter.reps)} reps   {degrees}   {self.warning or self.status}".replace("·", "-")
-            font_scale = min(0.7, size[0]/650)
-            banner = (36, 20, 186) if self.warning else (26, 22, 19)
-            cv2.rectangle(frame, (0, 0), (size[0], 36), banner, -1)
-            cv2.putText(frame, label, (8, 25), cv2.FONT_HERSHEY_SIMPLEX,
-                        font_scale, (255, 255, 255), 1, cv2.LINE_AA)
-            self.frame = frame
-            if self.live:
+                if self.eco and now < next_frame:
+                    if not capture.grab():
+                        raise RuntimeError("Camera disconnected. Retry or use Browser camera.")
+                    continue
+                ok, frame = capture.read()
+                if not ok:
+                    raise RuntimeError("Camera disconnected. Retry or use Browser camera.")
+                h,w = frame.shape[:2]
+                scale = min(1, (ECO_SIZE if self.eco else 960)/max(h,w))
+                if scale < 1:
+                    frame = cv2.resize(frame, (int(w*scale), int(h*scale)))
+                self.annotate(frame, detector, now)
+                next_frame = now + 1/ECO_FPS
                 if len(self.counter.reps) >= self.goal:
                     break
-                continue
-            if stream is None:
-                stream = output.add_stream("libx264", rate=Fraction(fps/stride).limit_denominator(1001))
-                stream.width, stream.height = size
-                stream.pix_fmt = "yuv420p"
-                stream.options = {"preset": "ultrafast" if self.eco else "veryfast"}
-            output.mux(stream.encode(av.VideoFrame.from_ndarray(frame, format="bgr24")))
-            if total > 0:
-                self.progress = min(1., source_frames/total)
-        if stream:
-            output.mux(stream.encode())
+        finally:
+            capture.release()
+
+    def run_video(self, detector):
+        self.status = "Reading video"
+        try:
+            with av.open(self.source) as source:
+                video, fps, duration = video_info(source)
+                # Use presentation times for phone recordings with variable frame rates.
+                rate = min(fps, ECO_FPS if self.eco else 60)
+                with av.open(str(self.output), "w", options={"movflags":"+faststart"}) as output:
+                    stream = output.add_stream("libx264", rate=Fraction(rate).limit_denominator(1001))
+                    stream.pix_fmt = "yuv420p"
+                    stream.thread_count = 2
+                    stream.options = {"preset":"ultrafast" if self.eco else "veryfast", "crf":"24"}
+                    time_base = Fraction(1, 90000)
+                    stream.codec_context.time_base = time_base
+                    first_time = None
+                    next_time = 0
+                    previous = -1
+                    for index, decoded in enumerate(source.decode(video)):
+                        self.check_session()
+                        while self.paused and not self.stop:
+                            self.check_session()
+                            time.sleep(.05)
+                        if self.stop:
+                            break
+                        stamp = decoded.time
+                        if first_time is None and stamp is not None:
+                            first_time = stamp
+                        now = stamp-first_time if stamp is not None else index/fps
+                        if now <= previous:
+                            now = previous + 1/fps
+                        previous = now
+                        end_time = now + (float(decoded.duration * decoded.time_base) if decoded.duration else 1/fps)
+                        if duration:
+                            self.progress = min(1., end_time/duration)
+                        if now + .0005 < next_time:
+                            self.elapsed = end_time
+                            continue
+                        next_time = max(next_time+1/rate,now) if rate < fps else now
+                        frame = video_frame(decoded, ECO_SIZE if self.eco else 960)
+                        if not self.frames:
+                            stream.height, stream.width = frame.shape[:2]
+                        elif frame.shape[:2] != (stream.height,stream.width):
+                            frame = cv2.resize(frame,(stream.width,stream.height))
+                        self.annotate(frame, detector, now)
+                        self.elapsed = end_time
+                        encoded = av.VideoFrame.from_ndarray(frame, format="bgr24")
+                        encoded.pts = round(now/time_base)
+                        encoded.time_base = time_base
+                        output.mux(stream.encode(encoded))
+                    if self.frames:
+                        output.mux(stream.encode())
+                    elif not self.stop:
+                        raise ValueError("No frames decoded. Try a different recording.")
+        except av.error.FFmpegError as exc:
+            raise RuntimeError(f"Video processing failed ({type(exc).__name__}). Try an H.264 MP4.") from exc

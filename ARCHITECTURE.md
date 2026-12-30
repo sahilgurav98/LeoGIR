@@ -37,10 +37,15 @@ flowchart TD
 
 The browser path runs on Linux deployments and on remote clients. AXIS_BROWSER=1 forces this path for local development. camera.js opens the selected device camera with getUserMedia and draws MediaPipe landmarks over the video. The Python server receives a rolling 1.2 seconds of points every 300 ms. process_packet ignores timestamps it has seen before. Workout.track uses the same joint math, countdown and counter as the local worker. Pausing unmounts the camera and discards an unfinished movement. Resume initializes a fresh camera and countdown.
 
+With explicit server tracking enabled, camera.js skips the browser runtime. It downsizes a frame to at most 384 pixels on its longer edge and sends it to browser.py. Workout.server_sample decodes it, runs the bundled detector and passes the same pixel coordinates to Workout.track. The browser scales normalized coordinates back onto the preview. It waits for the previous timestamp to be acknowledged before sending another sample, with a two-second timeout for lost updates. Pause and Finish close the detector.
+
 ```mermaid
 flowchart TD
     Camera[Browser video] --> Lite[Pose Lite on device]
-    Lite --> Overlay[Canvas overlay]
+    Camera -->|Opt-in JPEG| Remote[Server Pose Lite]
+    Remote -->|Normalized points| Overlay[Canvas overlay]
+    Remote --> Track
+    Lite --> Overlay
     Lite -->|Coordinates and sample times| Server[Streamlit]
     Server --> Track[Workout.track]
     Track --> Counter[CounterState]
@@ -52,9 +57,9 @@ theme.css defines typography, motion, mobile layout and the reduced-motion fallb
 
 ### Local camera and uploaded clips
 
-1. The Start button creates one Workout. Streamlit keeps the object in session state. A worker thread opens an OpenCV VideoCapture with a camera index or temporary file path.
-2. Low CPU mode limits the long edge to 480 pixels and samples about 10 frames per second. For example, a 30 FPS clip uses every third frame and exports at 10 FPS. The counter uses the source timeline. Turning this mode off processes every frame up to 960 pixels. OpenCV converts BGR to RGB for MediaPipe.
-3. Pose Landmarker Lite runs in VIDEO mode with increasing timestamps. It can track a person across frames. The server reads static/pose.task from the deployment. The browser loads this same file through /app/static/pose.task. The app caches model bytes and creates one tracker per workout to keep tracking history separate. The tracker closes when the job ends.
+1. The Start button creates one Workout. Streamlit keeps the object in session state. A worker opens the local webcam with OpenCV or decodes a temporary upload with PyAV. Before analysis, PyAV reads one frame to check the file. Phone rotation metadata is applied to both preview and export.
+2. Low CPU mode limits the long edge to 480 pixels and samples about 10 frames per second. For example, a 30 FPS clip uses every third frame and exports at 10 FPS. The counter uses the source timeline. Turning this mode off allows up to 60 samples per second and a 960-pixel long edge. Timestamps come from the video when available so variable frame rates preserve timing. OpenCV converts BGR to RGB for MediaPipe.
+3. Pose Landmarker Lite runs in VIDEO mode with increasing timestamps. It can track a person across frames. The server reads static/pose.task from the deployment. The browser resolves ./app/static/pose.task relative to the inner Streamlit page. If validation fails it requests the model through the component connection once per camera start. The app caches model bytes and creates one tracker per workout to keep tracking history separate. The tracker closes when the job ends.
 4. MediaPipe returns body landmarks. For the first person, multiply normalized x by width and y by height. Pixel coordinates preserve the image aspect ratio. Ignore low-visibility and out-of-frame points. The app uses a dictionary keyed by landmark number.
 5. Draw the visible skeleton first. For a left squat use hip 23, knee 25 and ankle 27. Add one to each index for the right side. Auto picks the side with fewer missing required joints, preferring left on ties. It locks the side at countdown completion or the first valid uploaded frame. Missing joints prevent measurement but leave the visible skeleton on screen.
 6. The worker sends the angle and time to the counter. It publishes only the latest annotated frame. Uploaded clips also encode each processed frame using PyAV and H.264. Flushing the encoder writes delayed frames before closing the MP4. The output has no audio.

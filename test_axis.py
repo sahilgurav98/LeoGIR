@@ -111,6 +111,38 @@ class Tests(unittest.TestCase):
         self.assertEqual(job.summary()["correct"], 1)
         self.assertLessEqual(job.samples, len(samples))
 
+    def test_server_camera(self):
+        import browser
+        job = workout.Workout("Squat", "Auto", 1, browser=True, server_tracking=True)
+        self.addCleanup(job.folder.cleanup)
+        jpeg = cv2.imencode(".jpg", np.zeros((240,320,3),np.uint8))[1]
+        packet = dict(stamp=100, jpeg=base64.b64encode(jpeg).decode())
+        with patch.object(job, "open_detector") as detector, patch("workout.landmarks", return_value={23:(160,120)}):
+            browser.process_packet(job, packet)
+            browser.process_packet(job, packet)
+            self.assertEqual(job.samples, 1)
+            self.assertEqual(job.server_points, {"23":[.5,.5]})
+            browser.process_packet(job, {"error":"Disconnected"})
+            detector.return_value.close.assert_called_once()
+            self.assertTrue(job.done)
+
+    def test_model_fallback_once(self):
+        import browser
+        job = workout.Workout("Squat", "Auto", 1, browser=True)
+        self.addCleanup(job.folder.cleanup)
+        with patch.object(browser, "camera") as camera:
+            camera.return_value.packet = {"needModel":True}
+            for expected in (False, True, False, False):
+                browser.preview(job)
+                weights = camera.call_args.kwargs["data"]["weights"]
+                self.assertEqual(bool(weights), expected)
+                if expected:
+                    self.assertEqual(base64.b64decode(weights), workout.MODEL.read_bytes())
+
+    def test_invalid_upload(self):
+        with self.assertRaises(av.error.FFmpegError):
+            workout.clip_preview(b"broken video")
+
     def test_catalogue(self):
         from movement import GROUPS, VIEWS
         names = [name for group in GROUPS.values() for name in group]
@@ -274,6 +306,10 @@ class Tests(unittest.TestCase):
                 writer.write(np.zeros((240,320,3),np.uint8))
             writer.release()
             job = workout.Workout("Squat","Left",0, path.read_bytes())
+            frame, fps, duration = workout.clip_preview(path.read_bytes())
+            self.assertEqual(frame.shape, (240,320,3))
+            self.assertEqual(fps, 10)
+            self.assertAlmostEqual(duration, 2.4)
             straight = {23:(90,20),25:(90,100),27:(90,180)}
             squat = {**straight,27:(170,100)}
             with patch("workout.landmarks",side_effect=[straight]*5+[squat]*10+[straight]*9):
