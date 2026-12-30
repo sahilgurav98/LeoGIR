@@ -34,6 +34,9 @@ class Tests(unittest.TestCase):
             app = AppTest.from_file("app.py",default_timeout=60).run()
             self.assertFalse(app.exception)
             self.assertFalse(app.sidebar.radio)
+            hero = next(e.proto.body for e in app.get("html") if 'alt="LeoGIR lion"' in e.proto.body)
+            encoded = hero.split("data:image/png;base64,")[1].split('"')[0]
+            self.assertEqual(base64.b64decode(encoded), Path("static/axis-512.png").read_bytes())
             app.text_input[0].set_value("demo")
             app.text_input[1].set_value("fake password")
             app.button[0].click().run()

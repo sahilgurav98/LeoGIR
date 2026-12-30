@@ -413,8 +413,15 @@ def setup(live):
               on_click=begin_workout, args=(exercise, side, goal, upload, camera, eco, live, facing, kg))
 
 
+@st.cache_data(show_spinner=False)
+def lion_image():
+    # Send the artwork with the sign-in page, independent of the static URL.
+    png = (ROOT / "static/axis-512.png").read_bytes()
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
 def hero():
-    lion = '<img src="/app/static/lion.png" alt="LeoGIR lion">'
+    lion = f'<img src="{lion_image()}" alt="LeoGIR lion" width="512" height="512">'
     sparks = "".join(f'<i style="--x:{(i*37)%99}%;--t:{4+i%5}s;--d:-{i*.64}s"></i>' for i in range(22))
     st.html(f"""
     <div class="ax-hero">

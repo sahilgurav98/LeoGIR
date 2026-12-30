@@ -32,9 +32,9 @@ h1{font-size:clamp(2.4rem,5vw,4.3rem)!important}
 .ax-timer{height:2px;width:90px;background:#ffffff24;overflow:hidden}
 .ax-timer:before{content:"";display:block;background:#ed263f;height:100%;transform-origin:left;animation:axTime 5s linear infinite}
 @keyframes axTime{from{transform:scaleX(0)}to{transform:scaleX(1)}}
-.ax-art{position:absolute;right:1%;width:49%;aspect-ratio:1;display:grid;place-items:center;pointer-events:none}
+.ax-art{position:absolute;right:1%;top:50%;transform:translateY(-50%);width:49%;aspect-ratio:1;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;pointer-events:none}
 .ax-art img{position:relative;z-index:1;width:76%;max-height:100%;object-fit:contain;animation:axReveal 1.15s ease-out,axBreath 5s 1.15s ease-in-out infinite;filter:drop-shadow(0 18px 15px #000b)}
-.ax-art img{object-fit:contain}
+.ax-art img{height:auto;aspect-ratio:1}
 .ax-art:before,.ax-art:after{content:"";position:absolute;border-radius:100%;width:74%;aspect-ratio:1;border:1px solid #fa33404d;border-top-color:#ff3c53;border-bottom-color:#ff3c53;animation:axTurn 20s linear infinite}
 .ax-art:after{width:84%;border:1px dashed #e3e1dc26;animation:axTurn 65s linear reverse infinite}
 .ax-sparks{position:absolute;inset:0;overflow:hidden;pointer-events:none}
@@ -59,7 +59,7 @@ h1{font-size:clamp(2.4rem,5vw,4.3rem)!important}
 @media(max-width:760px){
 .block-container{padding:3.4rem 1rem 4rem}
 .ax-hero{min-height:400px;justify-content:center;align-items:flex-end;background:radial-gradient(ellipse at 50% 32%,#43131a,#141315 52%,#09090a)}
-.ax-art{width:236px;right:auto;top:-1px}
+.ax-art{width:236px;right:auto;left:50%;top:-1px;transform:translateX(-50%)}
 .ax-copy{text-align:center;width:100%;padding:0 12px 12px}
 .ax-copy .ax-kicker{justify-content:center}
 .ax-word{font-size:clamp(50px,21cqw,74px);margin:4px 0 7px}
