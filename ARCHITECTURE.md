@@ -35,7 +35,11 @@ flowchart TD
 
 ### Hosted live workouts
 
-The browser path runs on Linux deployments and on remote clients. AXIS_BROWSER=1 forces this path for local development. camera.js opens the selected device camera with getUserMedia and draws MediaPipe landmarks over the video. The Python server receives a rolling 1.2 seconds of points every 300 ms. process_packet ignores timestamps it has seen before. Workout.track uses the same joint math, countdown and counter as the local worker. Pausing unmounts the camera and discards an unfinished movement. Resume initializes a fresh camera and countdown.
+The browser path runs on Linux deployments and on remote clients. AXIS_BROWSER=1 forces this path for local development. camera.js opens the selected device camera with getUserMedia and draws MediaPipe landmarks over the video. The preview runs separately from pose sampling. camera.js tries a Web Worker with GPU acceleration and then CPU tracking, with a main-thread CPU fallback. Only one camera frame can be in flight. Low CPU mode samples a 384-pixel image at most ten times per second and reduces it to 320 pixels after a slow detection.
+
+live_motion.js calculates angles and counts attempts on the device. browser.py supplies thresholds from movement.py and restores totals after a pause. The camera updates the overlay immediately, sends summary snapshots about every 750 ms and pushes new reps and warning changes immediately. process_packet ignores old sample counts and appends only unseen reps. Raw landmarks stay on the device. The browser counter mirrors the Python counter for uploads and server tracking. When changing the movement algorithm, update both and run the parity test in test_axis.py.
+
+Pausing unmounts the camera and discards an unfinished movement. Resume initializes a fresh camera and countdown.
 
 With explicit server tracking enabled, camera.js skips the browser runtime. It downsizes a frame to at most 384 pixels on its longer edge and sends it to browser.py. Workout.server_sample decodes it, runs the bundled detector and passes the same pixel coordinates to Workout.track. The browser scales normalized coordinates back onto the preview. It waits for the previous timestamp to be acknowledged before sending another sample, with a two-second timeout for lost updates. Pause and Finish close the detector.
 
@@ -46,10 +50,10 @@ flowchart TD
     Remote -->|Normalized points| Overlay[Canvas overlay]
     Remote --> Track
     Lite --> Overlay
-    Lite -->|Coordinates and sample times| Server[Streamlit]
-    Server --> Track[Workout.track]
-    Track --> Counter[CounterState]
-    Counter --> Summary[Session summary]
+    Lite --> Local[Browser counter]
+    Local -->|Summary updates| Summary[Streamlit summary]
+    Track[Workout.track] --> Counter[Python counter]
+    Counter --> Summary
     Summary -->|Save| Device[Supabase with row-level security]
 ```
 
@@ -131,7 +135,7 @@ Use the India calendar date for each set. Reps and volume include all logged att
 
 ## 6. UI and resource lifetime
 
-The worker owns the camera, encoder and counter. Streamlit owns widgets and reads snapshots every 0.2 seconds while training. Its fragment refreshes only that region. Pause and Finish set flags. A finally block releases the camera and closes the encoder. A missing UI heartbeat for 60 seconds stops processing at the next loop check. A stalled native camera read may delay shutdown.
+The worker owns the camera, encoder and counter. Streamlit reads snapshots every 0.2 seconds for native camera and video workers. Browser camera updates are event-driven. Its fragment refreshes only that region. Pause and Finish set flags. A finally block releases the camera and closes the encoder. A missing UI heartbeat for 60 seconds stops processing at the next loop check. A stalled native camera read may delay shutdown.
 
 Navigation stays locked during processing. Finish unlocks it and displays the available results. Restart uses the same configuration and uploaded bytes. Starting a replacement or choosing New workout cleans up the old temporary folder. A browser refresh can discard session state. Save important results first.
 
@@ -145,7 +149,7 @@ The selected workout provides the base summary. With a Groq key, answer sends th
 
 Tool results return to the model for one final response. Without a key, keyword matching selects a local result. The app labels that mode. Neither path sends frames. The UI retains chat per set for display, while questions are evaluated independently.
 
-A thread pool handles requests and Windows speech. A Streamlit fragment checks the pending response. Live voice uses the latest completed attempt number to avoid repeating it on refresh. Short corrective cues take priority over counts. A cooldown prevents overlapping warnings. Stop voice sets a cancellation event checked by Windows speech every 60 ms, or cancels the browser speech queue. It also mutes automatic speech until re-enabled. Windows SAPI runs on the local PC. Hosted mode uses browser speech synthesis. The sidebar keeps the voice preference in Streamlit session state. Windows filters installed SAPI voices by gender. Browsers match common English voice names because they lack a standard gender field. The browser lists available English voices for manual selection. Unmatched preferences use pitch adjustments where supported. A single installed speaker cannot provide two genuine voices.
+A thread pool handles requests and Windows speech. A Streamlit fragment checks the pending response. Live voice uses the latest completed attempt number to avoid repeating it on refresh. Short corrective cues take priority over counts. A cooldown prevents overlapping warnings. Stop voice sets a cancellation event checked by Windows speech every 60 ms, or cancels the browser speech queue. It also mutes automatic speech until re-enabled. Windows SAPI runs on the local PC. Hosted mode uses browser speech synthesis. The browser prefers the default English voice, then the device locale or another available English voice. Windows uses the default SAPI voice.
 
 ## 8. Add an exercise
 

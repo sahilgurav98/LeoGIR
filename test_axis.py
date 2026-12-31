@@ -146,20 +146,71 @@ class Tests(unittest.TestCase):
 
     def test_browser_tracking(self):
         from browser import process_packet
-        job = workout.Workout("Squat", "Auto", 1, browser=True)
+        job = workout.Workout("Squat", "Auto", 2, browser=True)
         self.addCleanup(job.folder.cleanup)
-        standing = {"24":[90,20], "26":[90,100], "28":[90,180]}
-        down = {**standing, "28":[170,100]}
-        poses = [standing]*38 + [down]*10 + [standing]*10
-        samples = [[(i+1)*100, p] for i,p in enumerate(poses)]
-        for i in range(0,len(samples),3):
-            process_packet(job, {"samples":samples[max(0,i-6):i+3]})
-            if job.done:
-                break
-        self.assertTrue(job.done)
-        self.assertEqual(job.side, "Right")
+        rep = dict(seconds=1.5, range_pct=101, issues=[])
+        stats = dict(samples=50, elapsed=2, frames=20, tracked=19, visible=27, angle=165,
+                     status="Ready", side="Right", warning="", total=1, reps=[rep])
+        process_packet(job, {"stats":stats})
+        process_packet(job, {"stats":stats})
+        self.assertFalse(job.done)
         self.assertEqual(job.summary()["correct"], 1)
-        self.assertLessEqual(job.samples, len(samples))
+        # Repeated snapshots can include an already counted attempt.
+        bad = dict(seconds=0.5, range_pct=105, issues=["Fast rep"])
+        stats.update(samples=60, total=2, reps=[rep,bad], warning="Fast rep")
+        process_packet(job, {"stats":stats})
+        self.assertTrue(job.done)
+        self.assertEqual(job.counter.reps, [rep,bad])
+        self.assertEqual(job.summary()["tracking"], 95)
+
+    def test_browser_motion_matches_python(self):
+        import browser
+        import json
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("Node is optional for browser motion checks")
+        cases = []
+        for exercise in ("Squat", "Push-up", "Shoulder press"):
+            for step in (100, 160, 200):
+                job = workout.Workout(exercise, "Auto", 5, browser=True)
+                self.addCleanup(job.folder.cleanup)
+                with patch.object(browser, "camera") as camera, patch.object(browser.st, "session_state", {}):
+                    browser.preview(job)
+                    config = camera.call_args.kwargs["data"]
+                if exercise == "Squat":
+                    start = {24:(90,20),26:(90,100),28:(90,180)}
+                    target = {**start,28:(170,100)}
+                else:
+                    start = {11:(60,50),13:(60,130),15:(60,200),23:(160,50),25:(260,50)}
+                    target = {**start,15:(150,130),23:(160,180)}
+                    if exercise == "Shoulder press":
+                        start,target = target,start
+                poses = [start]*45+[target]*10+[start]*10+[target]*6+[{}]*7+[start]*10
+                frames = [[points,(i+1)*step] for i,points in enumerate(poses)]
+                warnings = []
+                for points,stamp in frames:
+                    job.track(points,stamp/1000)
+                    warnings.append(job.warning)
+                self.assertEqual(len(job.counter.reps), 1)
+                cases.append(dict(config=config, frames=frames, reps=job.counter.reps,
+                                  side=job.side, warnings=warnings, tracked=job.tracked))
+        script = Path("live_motion.js").read_text(encoding="utf-8") + """
+const assert = require("node:assert/strict");
+for (const example of JSON.parse(require("fs").readFileSync(0,"utf8"))) {
+  const track = liveMotion(example.config);
+  let state;
+  const warnings = example.frames.map(([points,stamp]) => {
+    state = track(points,stamp);
+    return state.warning;
+  });
+  assert.deepEqual(state.reps,example.reps);
+  assert.deepEqual(warnings,example.warnings);
+  assert.equal(state.side,example.side);
+  assert.equal(state.tracked,example.tracked);
+}
+"""
+        subprocess.run(["node", "-e", script], input=json.dumps(cases), text=True, check=True)
 
     def test_server_camera(self):
         import browser
@@ -180,9 +231,10 @@ class Tests(unittest.TestCase):
         import browser
         job = workout.Workout("Squat", "Auto", 1, browser=True)
         self.addCleanup(job.folder.cleanup)
-        with patch.object(browser, "camera") as camera:
-            camera.return_value.packet = {"needModel":True}
-            for expected in (False, True, False, False):
+        key = "cam" + job.id + "0"
+        state = {key:{"packet":{"needModel":True}}}
+        with patch.object(browser, "camera") as camera, patch.object(browser.st, "session_state", state):
+            for expected in (True, False, False):
                 browser.preview(job)
                 weights = camera.call_args.kwargs["data"]["weights"]
                 self.assertEqual(bool(weights), expected)
@@ -307,26 +359,14 @@ class Tests(unittest.TestCase):
             coach.speak(text,cancel)
         engine.Speak.assert_called_with("",3)
 
-    def test_windows_voice_choice(self):
-        from threading import Event
-        modules = {"pythoncom":MagicMock(), "win32com":MagicMock(), "win32com.client":MagicMock()}
-        with patch.dict("sys.modules", modules):
-            for choice in ("Male", "Female"):
-                engine = Mock()
-                modules["win32com"].client.Dispatch.return_value = engine
-                engine.GetVoices.return_value.Count = 1
-                coach.speak("Rep one", Event(), choice)
-                engine.GetVoices.assert_called_once_with("Gender=" + choice, "Language=409")
-                self.assertIs(engine.Voice, engine.GetVoices.return_value.Item.return_value)
-
-    def test_missing_windows_voice(self):
-        from threading import Event
-        modules = {"pythoncom":MagicMock(), "win32com":MagicMock(), "win32com.client":MagicMock()}
-        engine = modules["win32com"].client.Dispatch.return_value
-        engine.GetVoices.return_value.Count = 0
-        with patch.dict("sys.modules", modules):
-            coach.speak("A & B", Event(), "Male")
-            engine.Speak.assert_called_once_with('<pitch middle="-5">A &amp; B</pitch>', 9)
+    def test_browser_voice_uses_device_default(self):
+        import browser
+        with patch.object(browser.st, "html") as html:
+            browser.speak_browser("Rep one", interrupt=True)
+            script = html.call_args.args[0]
+            self.assertIn("english.find(v => v.default)", script)
+            self.assertNotIn("message.pitch", script)
+            self.assertIn("synth.cancel()", script)
 
     def test_voice_stop_and_account_status(self):
         from streamlit.testing.v1 import AppTest
@@ -334,10 +374,10 @@ class Tests(unittest.TestCase):
             app = AppTest.from_file("app.py",default_timeout=60).run()
             self.assertTrue(any("SUPABASE_URL" in code.value for code in app.sidebar.code))
             app.sidebar.toggle[0].set_value(True).run()
-            app.selectbox(key="voice_choice").set_value("Female").run()
+            self.assertFalse(any(box.label == "Coach voice" for box in app.sidebar.selectbox))
+            self.assertTrue(any(button.label == "Preview voice" for button in app.sidebar.button))
             app.button(key="stop_sidebar").click().run()
             self.assertFalse(app.session_state["voice"])
-            self.assertEqual(app.session_state["voice_choice"], "Female")
             self.assertFalse(app.exception)
 
     def test_install_manifest(self):

@@ -4,8 +4,9 @@ from pathlib import Path
 
 import streamlit as st
 
+import movement
 from movement import VISIBILITY
-from workout import BODY_LINKS, MODEL
+from workout import BODY_LINKS, COUNTDOWN, JOINTS, MODEL
 
 ROOT = Path(__file__).parent
 camera = st.components.v2.component(
@@ -17,7 +18,7 @@ camera = st.components.v2.component(
     Waiting for camera…</small>
     <button type="button" style="position:absolute;left:12px;bottom:12px;border:0;border-radius:8px;padding:12px;background:#df2638;color:white" hidden>Enable camera</button>
     </div>""",
-    js=(ROOT / "camera.js").read_text(encoding="utf-8"),
+    js="\n".join((ROOT / file).read_text(encoding="utf-8") for file in ("live_motion.js", "camera.js")),
 )
 
 # Streamlit Cloud can filter cookies from the initial WebSocket request.
@@ -87,21 +88,35 @@ def preview(job):
     if job.paused:
         st.info("Camera paused")
         return
+    # Read incoming state before rendering so the same response acknowledges the frame.
+    key = "cam" + job.id + str(job.resume_id)
+    packet = (st.session_state.get(key) or {}).get("packet")
+    if packet:
+        process_packet(job, packet)
+    if job.done:
+        return
     # Only send the model through Streamlit if the static route failed.
     weights = None
     if job.send_model:
         weights = base64.b64encode(MODEL.read_bytes()).decode("ascii")
         job.send_model = False
         job.model_sent = True
-    result = camera(key="cam"+job.id+str(job.resume_id), on_packet_change=lambda: None,
-                    data=dict(side=job.side, facing=job.facing, joint=list(job.counter.joint),
-                              alignment=job.counter.alignment, warning=job.warning,
-                              links=BODY_LINKS, visibility=VISIBILITY, model="./app/static/pose.task?v=lite-2",
-                              size=MODEL.stat().st_size if MODEL.exists() else 0, weights=weights,
-                              server=job.server_tracking, points=job.server_points, ack=job.last_sample,
-                              interval=95 if job.eco else 55, width=480 if job.eco else 960))
-    if result.get("packet"):
-        process_packet(job, result.packet)
+    rules = dict(start=job.counter.start, target=job.counter.target, names=JOINTS,
+                 countdown=COUNTDOWN, minAlignment=movement.MIN_ALIGNMENT, maxGap=movement.MAX_GAP,
+                 smoothing=movement.SMOOTHING, minSeconds=movement.MIN_SECONDS,
+                 alignmentSeconds=movement.ALIGNMENT_SECONDS, minTravel=movement.MIN_TRAVEL,
+                 targetTolerance=movement.TARGET_TOLERANCE, returnTolerance=movement.RETURN_TOLERANCE,
+                 warningSeconds=movement.WARNING_SECONDS)
+    initial = dict(total=len(job.counter.reps), elapsed=job.elapsed, samples=job.samples,
+                   frames=job.frames, tracked=job.tracked)
+    camera(key=key, on_packet_change=lambda: None,
+           data=dict(side=job.side, facing=job.facing, joint=list(job.counter.joint),
+                     alignment=job.counter.alignment, warning=job.warning, goal=job.goal,
+                     rules=rules, initial=initial, eco=job.eco,
+                     links=BODY_LINKS, visibility=VISIBILITY, model="./app/static/pose.task?v=lite-2",
+                     size=MODEL.stat().st_size if MODEL.exists() else 0, weights=weights,
+                     server=job.server_tracking, points=job.server_points, ack=job.last_sample,
+                     interval=100 if job.eco else 65, width=480 if job.eco else 960))
 
 
 def process_packet(job, packet):
@@ -133,71 +148,18 @@ def process_packet(job, packet):
         if job.done:
             job.close_detector()
         return
-    for stamp, raw in packet.get("samples", []):
-        if job.last_sample is not None and stamp <= job.last_sample:
-            continue
-        job.last_sample = stamp
-        points = {int(i): (int(x), int(y)) for i, (x,y) in raw.items()}
-        job.track(points, stamp/1000)
-        if len(job.counter.reps) >= job.goal:
-            job.done = True
-            break
-
-
-voice_picker = st.components.v2.component(
-    "leo_voice",
-    html="""<small style="display:block;margin-bottom:5px"></small>
-    <select aria-label="Device voice" style="width:100%;padding:7px;border-radius:6px;background:#242428;color:white" hidden></select>""",
-    js=r"""export default function({parentElement, data}) {
-      const synth = window.speechSynthesis;
-      const label = parentElement.querySelector("small");
-      const menu = parentElement.querySelector("select");
-      if (!synth) {
-        label.textContent = "Speech unavailable in this browser.";
-        return;
-      }
-      const preference = data.choice;
-      window.leoVoices ||= {};
-      // Browsers expose voice names without a standard gender field.
-      const names = {
-        Male: /\b(male|david|mark|guy|ryan|george|ravi|prabhat|andrew|brian|daniel|alex|fred|james|aaron|oliver|arthur|rishi|lee)\b/i,
-        Female: /\b(female|zira|hazel|aria|jenny|sonia|heera|neerja|ava|emma|samantha|victoria|karen|moira|tessa|veena|susan|allison|serena)\b/i
-      };
-      function update() {
-        const english = synth.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang));
-        const matches = english.filter(v => names[preference]?.test(v.name));
-        // Keep anonymous Android voices distinct when the engine lists more than one.
-        const neutral = english.filter(v => !names.Male.test(v.name) && !names.Female.test(v.name));
-        const fallback = preference === "Male" ? neutral[neutral.length - 1] : neutral[0];
-        const preferred = preference === "Auto" ? english : matches;
-        const automatic = preferred.find(v => /natural|enhanced|premium/i.test(v.name))
-                       || preferred.find(v => v.lang === navigator.language) || preferred[0]
-                       || fallback || english[0];
-        const previous = window.leoVoices[preference]?.manual;
-        menu.replaceChildren(new Option("Automatic selection", ""));
-        english.forEach(v => menu.add(new Option(v.name, v.voiceURI)));
-        menu.hidden = preference === "Auto" || english.length < 2;
-        menu.value = previous || "";
-        function choose() {
-          const manual = english.find(v => v.voiceURI === menu.value);
-          const voice = manual || automatic;
-          const adjust = !manual && preference !== "Auto" && !matches.length;
-          window.leoVoices[preference] = {voice, adjust, manual:manual?.voiceURI};
-          label.textContent = (voice?.name || "Device default") +
-            (adjust ? " · Pitch fallback (no identified match)" : "");
-        }
-        choose();
-        menu.onchange = () => {
-          clearTimeout(window.leoVoiceTimer);
-          synth.cancel();
-          choose();
-        };
-      }
-      update();
-      synth.addEventListener("voiceschanged",update);
-      return () => synth.removeEventListener("voiceschanged",update);
-    }""",
-)
+    stats = packet.get("stats")
+    if not stats or stats["samples"] <= job.samples:
+        return
+    # Counts are cumulative. Append only the unseen tail after retries or a pause.
+    new_count = stats["total"] - len(job.counter.reps)
+    if not 0 <= new_count <= len(stats["reps"]) or stats["total"] > job.goal:
+        return
+    if new_count:
+        job.counter.reps.extend(stats["reps"][-new_count:])
+    for field in ("elapsed", "samples", "frames", "tracked", "visible", "angle", "side", "status", "warning"):
+        setattr(job, field, stats[field])
+    job.done = len(job.counter.reps) >= job.goal
 
 
 def stop_browser():
@@ -205,28 +167,23 @@ def stop_browser():
             unsafe_allow_javascript=True)
 
 
-def speak_browser(text, interrupt=False, preference="Auto"):
+def speak_browser(text, interrupt=False):
     # Encode text so the script cannot interpret model output as markup.
     encoded = base64.b64encode(text.encode()).decode()
-    choice = preference if preference in ("Male", "Female") else "Auto"
     st.html(r"""<script>(() => {
       const synth = window.speechSynthesis;
       if (!synth) return;
       clearTimeout(window.leoVoiceTimer);
       if (""" + ("true" if interrupt else "false") + """) synth.cancel();
       else if (synth.speaking || synth.pending) return;
-      const preference = '""" + choice + r"""';
       const bytes = Uint8Array.from(atob('""" + encoded + r"""'), c => c.charCodeAt(0));
       function speak() {
-        const selection = window.leoVoices?.[preference];
-        const voice = selection?.voice;
+        const english = synth.getVoices().filter(v => /^en([-_]|$)/i.test(v.lang));
+        const voice = english.find(v => v.default) ||
+                      english.find(v => v.lang === navigator.language) || english[0];
         const message = new SpeechSynthesisUtterance(new TextDecoder().decode(bytes));
         if (voice) message.voice = voice;
         message.lang = voice?.lang || 'en-US';
-        // A single installed voice cannot provide two distinct speakers.
-        if (!voice || selection.adjust) {
-          message.pitch = preference === "Male" ? 0.72 : preference === "Female" ? 1.15 : 1;
-        }
         message.rate = 0.92;
         message.volume = 1;
         synth.speak(message);

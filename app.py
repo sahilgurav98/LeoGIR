@@ -22,7 +22,7 @@ from coach import CUES, advice, answer, history, local_plans, speak, speech_text
 from journal import daily_stats, by_day, manual_set, day_report, progress
 from movement import EXERCISES, GROUPS, VIEWS, KNEE, HIP, ELBOW
 from workout import Workout, clip_preview
-from browser import voice_picker, login_storage, install_metadata, preview, speak_browser, stop_browser
+from browser import login_storage, install_metadata, preview, speak_browser, stop_browser
 
 ROOT = Path(__file__).parent
 st.set_page_config(page_title="LeoGIR", page_icon=str(ROOT/"static/axis-192.png"), layout="wide")
@@ -126,14 +126,14 @@ def stop_voice():
 def play(text, interrupt=False):
     text = speech_text(text)
     if REMOTE:
-        speak_browser(text, interrupt, s.voice_choice)
+        speak_browser(text, interrupt)
         return
     if s.speech and not s.speech.done():
         if not interrupt:
             return
         s.cancel_audio.set()
     s.cancel_audio = Event()
-    s.speech = workers().submit(speak, text, s.cancel_audio, s.voice_choice)
+    s.speech = workers().submit(speak, text, s.cancel_audio)
 
 
 def live_cue(job, row):
@@ -236,20 +236,19 @@ def coach_panel(row):
                 st.warning("Enter a question first.")
 
 
-@st.fragment(run_every=0.2)
+# Browser cameras send their own updates. Only Python workers need a polling timer.
+@st.fragment(run_every=None if s.job and s.job.browser else 0.2)
 def monitor():
     job = s.job
     job.heartbeat = time.monotonic()
     if job.done:
         st.rerun()
-    row = job.summary()
     feed, panel = st.columns([2, 1])
     with feed:
         if job.browser:
             preview(job)
             if job.done:
                 st.rerun()
-            row = job.summary()
         elif job.frame is not None:
             # Send the frame inline. A later refresh can expire a /media URL
             # before the browser has fetched the previous JPEG.
@@ -262,6 +261,7 @@ def monitor():
                 st.warning("Preview unavailable. Analysis is continuing.")
         else:
             st.info(job.status + "…")
+    row = job.summary()
     with panel:
         if job.warning and not job.paused:
             st.error(job.warning + " · " + CUES[job.warning])
@@ -417,6 +417,7 @@ def setup(live):
             facing = "user" if st.radio("Camera", ["Front", "Rear"], horizontal=True) == "Front" else "environment"
     server_tracking = False
     if live and REMOTE:
+        st.caption("On slower phones, keep Low CPU mode on. For fast sets, record a clip and use Video analysis.")
         server_tracking = st.toggle("Use server tracking", help="For phones that cannot run MediaPipe locally.")
         if server_tracking:
             st.caption("Small camera images are sent to LeoGIR for analysis. They are not saved to your account.")
@@ -745,10 +746,6 @@ with st.sidebar:
              key="page", disabled=active, label_visibility="collapsed")
     st.divider()
     st.toggle("Spoken feedback", key="voice", on_change=cancel_audio)
-    st.selectbox("Coach voice", ["Auto", "Male", "Female"], key="voice_choice",
-                 on_change=cancel_audio, help="Pick a device voice if needed. If no match is available, LeoGIR adjusts the pitch.")
-    if REMOTE:
-        voice_picker(key="voice_picker", data={"choice":s.voice_choice})
     if s.voice and not active and st.button("Preview voice", width="stretch"):
         play("Ready for your next set? Let's go.", interrupt=True)
     if s.voice or s.speech or s.get("read_reply") or REMOTE:

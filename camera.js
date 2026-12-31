@@ -10,12 +10,17 @@ export default function ({parentElement, data, setStateValue}) {
   const note = root.querySelector("small");
   const ctx = canvas.getContext("2d");
   let stream, model, timer, closed = false;
-  let last = -Infinity, sent = 0, samples = [];
+  let last = -Infinity, sent = -Infinity, lastVideoTime = -1;
+  let worker, busy = false, workerTimer, interval = data.interval;
+  let edge = data.eco ? 384 : 640;
+  const track = data.server ? null : liveMotion(data);
+  let previousWarning = "", previousTotal = data.initial.total;
   const button = root.querySelector("button");
-  const sample = data.server ? document.createElement("canvas") : null;
+  const sample = document.createElement("canvas");
+  const small = sample.getContext("2d", {alpha:false});
   const version = "@mediapipe/tasks-vision@0.10.22-rc.20250304";
   const hosts = ["https://cdn.jsdelivr.net/npm/", "https://unpkg.com/"];
-  let pending = null;
+  let pending = null, backupWeights = null;
   root.cleanup = () => setTimeout(() => { if (!root.isConnected) release(); }, 0);
 
   function release() {
@@ -23,6 +28,9 @@ export default function ({parentElement, data, setStateValue}) {
     button.onclick = null;
     root.receive = null;
     cancelAnimationFrame(timer);
+    clearTimeout(workerTimer);
+    worker?.terminate();
+    worker = null;
     stream?.getTracks().forEach(track => track.stop());
     model?.close();
     model = null;
@@ -35,88 +43,127 @@ export default function ({parentElement, data, setStateValue}) {
     release();
   }
 
+  // Use one small analysis canvas. The native video preview runs independently.
   function update(now) {
     if (!root.isConnected) return release();
     if (closed) return;
     timer = requestAnimationFrame(update);
-    if (video.readyState < 2 || now-last < data.interval) return;
+    if (busy || video.readyState < 2 || now-last < interval || lastVideoTime === video.currentTime) return;
+    lastVideoTime = video.currentTime;
     last = now;
+    const scale = Math.min(1, edge / Math.max(video.videoWidth,video.videoHeight));
+    const w = Math.round(video.videoWidth*scale), h = Math.round(video.videoHeight*scale);
+    if (!w || !h) return;
+    if (sample.width !== w || sample.height !== h) {
+      sample.width = w;
+      sample.height = h;
+    }
     try {
-
-      const w = video.videoWidth, h = video.videoHeight;
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-      ctx.clearRect(0,0,w,h);
-      const points = {};
       if (data.server) {
-        // Allow one outstanding frame. A slow connection should never build a queue.
-        if (pending === null || root.feedback.ack === pending || now-sent > 2000) {
-          const scale = Math.min(1, 384/Math.max(w,h));
-          sample.width = Math.round(w*scale);
-          sample.height = Math.round(h*scale);
-          sample.getContext("2d").drawImage(video,0,0,sample.width,sample.height);
-          const jpeg = sample.toDataURL("image/jpeg",0.7).split(",")[1];
-          pending = Math.round(now);
-          sent = now;
-          setStateValue("packet", {jpeg,stamp:pending});
-        }
+        if (pending !== null && root.feedback.ack !== pending && now-sent < 2000) return;
+        const points = {};
         for (const [i,[x,y]] of Object.entries(root.feedback.points)) {
           points[i] = [Math.round(x*w), Math.round(y*h)];
         }
-      } else {
-        const pose = model.detectForVideo(video, now).landmarks[0] || [];
-        pose.forEach((p,i) => {
-          if (p.visibility >= data.visibility && p.x >= 0 && p.x < 1 && p.y >= 0 && p.y < 1)
-            points[i] = [Math.round(p.x*w),Math.round(p.y*h)];
-        });
-      }
-      const feedback = root.feedback;
-      const offset = feedback.side === "Right" || (feedback.side === "Auto" &&
-        data.joint.some(i => !points[i]) && data.joint.every(i => points[i+1])) ? 1 : 0;
-      const joint = data.joint.map(i => i+offset);
-      const flagged = feedback.warning === "Hip alignment" ? data.alignment : data.joint;
-      const red = feedback.warning && flagged && flagged.every(i=>points[i+offset]);
-      const highlight = red ? flagged.map(i=>i+offset) : [];
-      if (red) {
-        ctx.strokeStyle = "#ff243e";
-        ctx.lineWidth = Math.max(8, w/55);
-        ctx.strokeRect(0,0,w,h);
-        ctx.fillStyle = "#ac0b24";
-        ctx.fillRect(0,0,w,Math.max(34,w/14));
-        ctx.fillStyle = "white";
-        ctx.font = "bold " + Math.max(16,w/26) + "px sans-serif";
-        ctx.fillText(feedback.warning,12,Math.max(23,w/20));
-      }
-      ctx.lineCap = "round";
-      ctx.lineWidth = Math.max(3,w/180);
-      for (const [a,b] of data.links) {
-        if (!points[a] || !points[b]) continue;
-        ctx.strokeStyle = joint.includes(a) && joint.includes(b) ? "#32dfff" : "#54efa2";
-        if (highlight.includes(a) && highlight.includes(b)) ctx.strokeStyle = "#ff243e";
-        ctx.beginPath();
-        ctx.moveTo(...points[a]);
-        ctx.lineTo(...points[b]);
-        ctx.stroke();
-      }
-      for (const [i,point] of Object.entries(points)) {
-        if (+i > 0 && +i < 11) continue;
-        ctx.fillStyle = joint.includes(+i) ? "#fff" : "#54efa2";
-        if (highlight.includes(+i)) ctx.fillStyle = "#ff243e";
-        ctx.beginPath();
-        ctx.arc(...point,Math.max(4,w/128),0,Math.PI*2);
-        ctx.fill();
-      }
-      if (data.server) return;
-      // A rolling second covers network jitter. Python ignores repeated timestamps.
-      samples.push([Math.round(now),points]);
-      samples = samples.filter(([t]) => t > now-1200);
-      if (now-sent >= 300) {
-        setStateValue("packet", {samples});
+        draw(points,w,h,root.feedback);
+        small.drawImage(video,0,0,w,h);
+        const jpeg = sample.toDataURL("image/jpeg",0.7).split(",")[1];
+        pending = Math.round(now);
         sent = now;
+        setStateValue("packet", {jpeg,stamp:pending});
+        return;
+      }
+      small.drawImage(video,0,0,w,h);
+      if (worker) {
+        busy = true;
+        sendFrame(now,w,h);
+      } else {
+        const pose = model.detectForVideo(sample, now).landmarks[0] || [];
+        finishFrame(pose,now,w,h);
       }
     } catch { fail("MediaPipe tracking stopped. Retry or upload a recording."); }
+  }
+
+  async function sendFrame(now,w,h) {
+    try {
+      const frame = await createImageBitmap(sample);
+      if (closed || !worker) return frame.close();
+      worker.postMessage({frame,now,w,h},[frame]);
+      workerTimer = setTimeout(recover, 5000);
+    } catch { recover(); }
+  }
+
+  function finishFrame(pose,now,w,h) {
+    if (closed) return;
+    busy = false;
+    // Drop work when inference slows down. Never queue old camera frames.
+    const cost = performance.now()-now;
+    interval = Math.max(data.interval, Math.min(200, cost*(worker ? 1.1 : 1.8)));
+    if (cost > 120) edge = 320;
+    const points = {};
+    pose.forEach((p,i) => {
+      if (p.visibility >= data.visibility && p.x >= 0 && p.x < 1 && p.y >= 0 && p.y < 1)
+        points[i] = [Math.round(p.x*w),Math.round(p.y*h)];
+    });
+    const state = track(points,now);
+    draw(points,w,h,state);
+    note.hidden = Boolean(state.warning);
+    const reading = state.angle === null ? state.status : Math.round(state.angle)+"°";
+    note.textContent = state.total+" / "+data.goal+" reps  ·  "+
+      (state.status.startsWith("Starting") ? state.status : reading);
+    const changed = previousTotal !== state.total || previousWarning !== state.warning;
+    if (changed || now-sent >= 750) {
+      // Resend unacknowledged reps if Streamlit combines two UI updates.
+      const first = Math.max(0,root.feedback.initial.total-data.initial.total);
+      setStateValue("packet", {stats:{...state,reps:state.reps.slice(first)}});
+      previousTotal = state.total;
+      previousWarning = state.warning;
+      sent = now;
+    }
+    if (state.total >= data.goal) release();
+  }
+
+  function draw(points,w,h,feedback) {
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    ctx.clearRect(0,0,w,h);
+    const offset = feedback.side === "Right" || (feedback.side === "Auto" &&
+      data.joint.some(i => !points[i]) && data.joint.every(i => points[i+1])) ? 1 : 0;
+    const joint = data.joint.map(i => i+offset);
+    const flagged = feedback.warning === "Hip alignment" ? data.alignment : data.joint;
+    const red = feedback.warning && flagged && flagged.every(i=>points[i+offset]);
+    const highlight = red ? flagged.map(i=>i+offset) : [];
+    if (red) {
+      ctx.strokeStyle = "#ff243e";
+      ctx.lineWidth = Math.max(8, w/55);
+      ctx.strokeRect(0,0,w,h);
+      ctx.fillStyle = "#ac0b24";
+      ctx.fillRect(0,0,w,Math.max(34,w/14));
+      ctx.fillStyle = "white";
+      ctx.font = "bold " + Math.max(16,w/26) + "px sans-serif";
+      ctx.fillText(feedback.warning,12,Math.max(23,w/20));
+    }
+    ctx.lineCap = "round";
+    ctx.lineWidth = Math.max(3,w/180);
+    for (const [a,b] of data.links) {
+      if (!points[a] || !points[b]) continue;
+      ctx.strokeStyle = joint.includes(a) && joint.includes(b) ? "#32dfff" : "#54efa2";
+      if (highlight.includes(a) && highlight.includes(b)) ctx.strokeStyle = "#ff243e";
+      ctx.beginPath();
+      ctx.moveTo(...points[a]);
+      ctx.lineTo(...points[b]);
+      ctx.stroke();
+    }
+    for (const [i,point] of Object.entries(points)) {
+      if (+i > 0 && +i < 11) continue;
+      ctx.fillStyle = joint.includes(+i) ? "#fff" : "#54efa2";
+      if (highlight.includes(+i)) ctx.fillStyle = "#ff243e";
+      ctx.beginPath();
+      ctx.arc(...point,Math.max(4,w/128),0,Math.PI*2);
+      ctx.fill();
+    }
   }
 
   async function timeout(task, ms) {
@@ -132,6 +179,7 @@ export default function ({parentElement, data, setStateValue}) {
   }
 
   async function weights() {
+    if (backupWeights) return backupWeights;
     note.textContent = "Loading Pose Lite…";
     try {
       // Community Cloud mounts the inner app below the public site root.
@@ -150,37 +198,99 @@ export default function ({parentElement, data, setStateValue}) {
     const binary = atob(encoded);
     const bytes = new Uint8Array(binary.length);
     for (let i=0; i<bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+    backupWeights = bytes;
     return bytes;
   }
 
-  async function loadPose() {
-    const bytes = await weights();
-    let stage;
-    for (const host of hosts) {
-      if (closed) return;
-      const library = host + version;
+  // This function also runs in a classic worker, where MediaPipe can import its WASM loader.
+  async function createPose(library, bytes, gpu) {
+    const vision = await import(library+"/vision_bundle.mjs");
+    const files = await vision.FilesetResolver.forVisionTasks(library+"/wasm");
+    const options = {baseOptions:{modelAssetBuffer:bytes,delegate:"CPU"}, runningMode:"VIDEO", numPoses:1};
+    if (gpu) {
       try {
-        stage = "runtime";
-        note.textContent = "Loading MediaPipe…";
-        const vision = await timeout(import(library+"/vision_bundle.mjs"), 12000);
-        if (closed) return;
-        stage = "WebAssembly or pose initialization";
-        note.textContent = "Starting pose tracking…";
-        const files = await vision.FilesetResolver.forVisionTasks(library+"/wasm");
-        if (closed) return;
-        const task = vision.PoseLandmarker.createFromOptions(files,{
-          baseOptions:{modelAssetBuffer:bytes, delegate:"CPU"}, runningMode:"VIDEO", numPoses:1
+        return await vision.PoseLandmarker.createFromOptions(files,{
+          ...options, baseOptions:{modelAssetBuffer:bytes,delegate:"GPU"}
         });
-        try {
-          return await timeout(task, 25000);
-        } catch (error) {
-          task.then(late => late.close()).catch(()=>{});
-          throw error;
+      } catch { /* WebGL can be disabled on mobile. Keep the CPU path available. */ }
+    }
+    return vision.PoseLandmarker.createFromOptions(files,options);
+  }
+
+  function poseWorker() {
+    let detector;
+    self.onmessage = async ({data}) => {
+      const {frame,now,w,h} = data;
+      try {
+        if (!frame) {
+          detector = await createPose(data.library,data.bytes,true);
+          self.postMessage({ready:true});
+          return;
         }
+        const pose = detector.detectForVideo(frame,now).landmarks[0] || [];
+        self.postMessage({pose,now,w,h});
+      } catch { self.postMessage({error:true}); }
+      finally { frame?.close(); }
+    };
+  }
+
+  async function startWorker(bytes) {
+    const source = createPose.toString()+";("+poseWorker.toString()+")()";
+    const url = URL.createObjectURL(new Blob([source],{type:"text/javascript"}));
+    try { worker = new Worker(url); }
+    finally { URL.revokeObjectURL(url); }
+    await timeout(new Promise((resolve,reject) => {
+      worker.onerror = reject;
+      worker.onmessage = e => e.data.ready ? resolve() : reject();
+      worker.postMessage({library:hosts[0]+version,bytes});
+    }), 18000);
+    if (closed) return;
+    worker.onerror = recover;
+    worker.onmessage = ({data}) => {
+      clearTimeout(workerTimer);
+      if (data.error) return recover();
+      finishFrame(data.pose,data.now,data.w,data.h);
+    };
+  }
+
+  async function recover() {
+    if (!worker || closed) return;
+    worker.terminate();
+    worker = null;
+    clearTimeout(workerTimer);
+    busy = true;
+    note.hidden = false;
+    note.textContent = "Switching to CPU tracking…";
+    try {
+      model = await loadPose(false);
+      if (closed) return release();
+      busy = false;
+    } catch { fail("MediaPipe stopped. Retry or use server tracking."); }
+  }
+
+  async function loadPose(useWorker=true) {
+    const bytes = await weights();
+    if (closed) return;
+    note.textContent = "Starting pose tracking…";
+    if (useWorker && window.Worker && window.OffscreenCanvas && window.createImageBitmap) {
+      try {
+        await startWorker(bytes);
+        return;
       } catch {
-        if (host === hosts[hosts.length-1]) throw new Error(stage);
+        worker?.terminate();
+        worker = null;
       }
     }
+    for (const host of hosts) {
+      if (closed) return;
+      const task = createPose(host+version,bytes,false);
+      try {
+        return await timeout(task,25000);
+      } catch {
+        task.then(late => late.close()).catch(()=>{});
+      }
+    }
+    throw new Error("pose initialization");
   }
 
   async function play() {
@@ -218,7 +328,7 @@ export default function ({parentElement, data, setStateValue}) {
     try {
       try {
         stream = await devices.getUserMedia({audio:false,video:{
-          facingMode:{ideal:data.facing},width:{ideal:data.width},frameRate:{ideal:20}
+          facingMode:{ideal:data.facing},width:{ideal:data.width},frameRate:{ideal:24,max:30}
         }});
       } catch (error) {
         if (closed || ["NotAllowedError","SecurityError"].includes(error.name)) throw error;

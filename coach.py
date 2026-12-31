@@ -130,27 +130,16 @@ def answer(question, row, saved):
     return advice(row)
 
 
-def speak(text, cancel, preference="Auto"):
+def speak(text, cancel):
     import pythoncom
     import win32com.client
     pythoncom.CoInitialize()
     try:
         voice = win32com.client.Dispatch("SAPI.SpVoice")
-        flags = 17  # Async plain text.
-        if preference in ("Male", "Female"):
-            # Prefer installed voices over pitch adjustments.
-            matches = voice.GetVoices("Gender=" + preference, "Language=409")
-            if matches.Count:
-                voice.Voice = matches.Item(0)
-            else:
-                from xml.sax.saxutils import escape
-                pitch = -5 if preference == "Male" else 3
-                text = f'<pitch middle="{pitch}">{escape(text)}</pitch>'
-                flags = 9  # Async SAPI XML with escaped speech text.
         voice.Rate = -1
         voice.Volume = 100
         if not cancel.is_set():
-            voice.Speak(text, flags)
+            voice.Speak(text, 17)  # Asynchronous plain text.
             while not voice.WaitUntilDone(60):
                 if cancel.is_set():
                     voice.Speak("", 3)  # Purge pending audio on this voice only.
