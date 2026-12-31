@@ -13,7 +13,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 SETTINGS = ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SECRET_KEY")
-SESSION_SECONDS = 8 * 60 * 60
+SESSION_DAYS = 7
+SESSION_SECONDS = SESSION_DAYS * 24 * 60 * 60
 # Active tabs share a single refresh token. The encrypted ticket survives restarts.
 _sessions = {}
 _session_lock = Lock()
@@ -24,17 +25,22 @@ def remember(account):
     account["until"] = time() + SESSION_SECONDS
     account["refresh_lock"] = Lock()
     with _session_lock:
+        # Sweep stale entries on sign-in rather than scanning everyone on every rerun.
+        now = time()
+        for old in list(_sessions):
+            if _sessions[old]["until"] <= now:
+                del _sessions[old]
         _sessions[key] = account
     return key
 
 
 def restore(key):
-    now = time()
     with _session_lock:
-        for old in list(_sessions):
-            if _sessions[old]["until"] <= now:
-                del _sessions[old]
-        return _sessions.get(key)
+        account = _sessions.get(key)
+        if account and account["until"] <= time():
+            del _sessions[key]
+            return None
+        return account
 
 
 def ticket_cipher():

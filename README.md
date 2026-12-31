@@ -1,5 +1,7 @@
 # LeoGIR · Grind It Right
 
+[Read the user guide](USER_GUIDE.md) or open **User guide** in the sidebar. Video analysis is recommended on phones.
+
 Leo represents the lion. GIR stands for **Grind It Right**.
 
 
@@ -12,7 +14,7 @@ Windows localhost opens the private single-PC preview only when all three Supaba
 ## Start here
 
 1. **My day** lets you plan exercises, reps, working sets and total external load. Planning is optional. One plan entry per exercise per day keeps the list simple. Select the same exercise to edit it, or remove it without deleting saved sets.
-2. **Train live** and **Review a video** use the selected exercise's planned load and rep target where applicable. Set your total external load in kg, including both dumbbells. Enter zero for bodyweight. You can change it before saving. Use Save results after each set. Restart starts a separate set.
+2. **Train live** and **Analyze a video** use the selected exercise's planned load and rep target where applicable. Set your total external load in kg, including both dumbbells. Enter zero for bodyweight. You can change it before saving. Use Save results after each set. Restart starts a separate set.
 3. **Log a set** records one set without a camera. You can backfill an earlier date. The planner counts saved sets with at least one rep for that exercise, regardless of the exact reps or weight achieved.
 4. **Progress** shows changes versus your previous training day, with an exercise filter. Volume is logged reps times external weight, including flagged attempts. Only assessed attempts contribute to form. Top load is the maximum recorded weight, not a tested one-rep max.
 5. **My day → Session date → Download daily PDF** exports that day's summary, recorded sets and plan completion. Charts stay on the Progress page. Session days use India time. Uploaded workouts count on their analysis date.
@@ -49,7 +51,7 @@ The app uses openai/gpt-oss-20b by default. Set GROQ_MODEL to override. Question
 - If an older shortcut still shows Streamlit or a previous icon, remove that shortcut, reopen the updated site and add it again. Confirm the displayed name is LeoGIR before installing.
 - Launch LeoGIR from the lion icon, choose Train live and allow camera access. In Camera & performance, switch between front and rear cameras. Use the browser menu or the top-left sidebar control for navigation.
 
-This is an online web app. It needs an active server and internet connection. Browser permissions and installation support vary. By default the browser loads MediaPipe from jsDelivr or unpkg, reads the bundled model from Streamlit and sends workout statistics and tracking status, keeping camera images and landmark coordinates on the device. If the phone cannot start tracking, select **Use server tracking** in live setup or after a loading error. This sends small JPEG frames to the Streamlit server for analysis. Frames are held temporarily and excluded from saved results. Network latency can reduce accuracy. Video analysis uploads the recording to a temporary server directory. Signed-in users save plans and sets to Supabase. Chat, unsaved sets and temporary clips stay session-scoped. Keep me signed in restores your account for up to eight hours in the same browser, including after a refresh. Turn it off on shared devices. Sign out ends that remembered session. An encrypted sign-in ticket in browser site storage lets Supabase restore the session after a server restart. Blocked or cleared site storage, changing browsers, key rotation or a revoked session can require a new sign-in. Treat the ticket as private. After updating from the cookie version, sign in once to create it. Refreshing still discards unsaved progress. Browser voice playback depends on the available speech service and may require a tap.
+This is an online web app. It needs an active server and internet connection. Browser permissions and installation support vary. By default the browser loads MediaPipe from jsDelivr or unpkg, reads the bundled model from Streamlit and sends workout statistics and tracking status, keeping camera images and landmark coordinates on the device. If the phone cannot start tracking, select **Use server tracking** in live setup or after a loading error. This sends small JPEG frames to the Streamlit server for analysis. Frames are held temporarily and excluded from saved results. Network latency can reduce accuracy. Video analysis uploads the recording to a temporary server directory. Signed-in users save plans and sets to Supabase. Chat, unsaved sets and temporary clips stay session-scoped. Keep me signed in restores your account for up to seven days in the same browser, including after a refresh. Turn it off on shared devices. Sign out ends that remembered session. An encrypted sign-in ticket in browser site storage lets Supabase restore the session after a server restart. Blocked or cleared site storage, changing browsers, key rotation or a revoked session can require a new sign-in. Treat the ticket as private. After updating from the cookie version, sign in once to create it. Refreshing still discards unsaved progress. Browser voice playback depends on the available speech service and may require a tap.
 
 ## Local Windows mode
 
@@ -124,3 +126,5 @@ Sign in once with Keep me signed in checked. Wait for Home, refresh and reopen t
 Try Live workout with Low CPU mode on and Use server tracking off. Check that the overlay follows your joints through five slow repetitions. Use Video analysis for fast sets or if the live overlay freezes or misses attempts. Server tracking is a separate option for phones that cannot run the browser detector. It sends camera images to the server and depends on network latency.
 
 Deploy live_motion.js and camera.js together. The optional JavaScript parity test in test_axis.py runs if Node is installed on the developer machine. Node is not required for deployment. After deployment check that the overlay appears on a phone, the counter agrees with a manual count, and Pause, Resume, Finish and automatic completion work. Repeat with browser GPU acceleration unavailable.
+
+Developed by **Sahil Gurav** · [LinkedIn](https://www.linkedin.com/in/sahil-gurav-51a208351) · [GitHub](https://github.com/sahilgurav98)

@@ -68,6 +68,7 @@ class Tests(unittest.TestCase):
             local.assert_not_called()
 
     def test_remembered_session_expires(self):
+        self.assertEqual(accounts.SESSION_SECONDS, 7 * 24 * 60 * 60)
         with patch.object(accounts, "time", return_value=100) as clock:
             key = accounts.remember({"name":"demo"})
             self.addCleanup(accounts.forget, key)
@@ -128,6 +129,34 @@ class Tests(unittest.TestCase):
             self.assertEqual(call.kwargs["headers"]["Authorization"], "Bearer session")
         with self.assertRaises(accounts.AccountError):
             accounts.authenticate("bad name","password")
+
+    def test_phone_navigation_and_guide(self):
+        import streamlit as st
+        from streamlit.testing.v1 import AppTest
+        headers = {"Host":"localhost", "User-Agent":"Mozilla/5.0 (Linux Android) Mobile"}
+        with tempfile.TemporaryDirectory() as folder, patch.object(coach,"DB",Path(folder)/"test.db"), patch.object(type(st.context), "headers", headers):
+            app = AppTest.from_file("app.py", default_timeout=60).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.button[0].label, "Analyze a video")
+            footer = next(e.proto.body for e in app.get("html") if "Developed by" in e.proto.body)
+            self.assertIn("github.com/sahilgurav98", footer)
+            self.assertIn("linkedin.com/in/sahil-gurav-51a208351", footer)
+            # An old finished video must not prevent a new upload.
+            previous = workout.Workout("Squat", "Left", 0, b"")
+            self.addCleanup(previous.folder.cleanup)
+            previous.done = True
+            app.session_state["job"] = previous
+            app.button[0].click().run()
+            self.assertIsNone(app.session_state["job"])
+            self.assertTrue(any(b.label == "Return to last results" for b in app.button))
+            self.assertEqual(app.session_state["page"], "Video analysis")
+            app.sidebar.radio[0].set_value("Live workout").run()
+            self.assertTrue(any(btn.label == "Open camera" for btn in app.button))
+            next(btn for btn in app.button if btn.label == "Switch to video analysis").click().run()
+            self.assertEqual(app.session_state["page"], "Video analysis")
+            app.sidebar.radio[0].set_value("User guide").run()
+            self.assertTrue(any("Your first set" in e.value for e in app.markdown))
+            self.assertFalse(app.exception)
 
     def test_planning_and_progress(self):
         from streamlit.testing.v1 import AppTest

@@ -29,6 +29,12 @@ st.set_page_config(page_title="LeoGIR", page_icon=str(ROOT/"static/axis-192.png"
 # A hosted visitor must never open the server webcam or read its local database.
 host = urlparse("//" + st.context.headers.get("Host", "localhost")).hostname
 REMOTE = os.getenv("AXIS_BROWSER") == "1" or sys.platform != "win32" or host not in {"localhost", "127.0.0.1", "::1"}
+# Use the existing browser headers so mobile recommendations need no extra rerun.
+agent = st.context.headers.get("User-Agent", "").lower()
+MOBILE = st.context.headers.get("Sec-CH-UA-Mobile") == "?1" or any(
+    token in agent for token in ("android", "iphone", "ipad", "ipod", "mobile")
+)
+PREFERRED = "Video analysis" if MOBILE else "Live workout"
 load_dotenv(ROOT/".env", override=False)
 TODAY = datetime.now(ZoneInfo("Asia/Kolkata")).date()
 CONFIGURED = all(os.getenv(k) for k in accounts.SETTINGS)
@@ -54,6 +60,11 @@ def workers():
 
 
 def go(page):
+    # A new workout shortcut opens setup, while the previous result stays recoverable.
+    if page in ("Live workout", "Video analysis") and s.job and s.job.done:
+        if s.job.live == (page == "Live workout"):
+            s.review, s.review_setup = s.job, s.setup
+            s.setup = s.job = None
     s.page = page
 
 
@@ -86,9 +97,6 @@ def update_plan(day, items):
 
 
 def choose_exercise(exercise, page):
-    if s.job and s.job.done and s.job.live == (page == "Live workout"):
-        s.review, s.review_setup = s.job, s.setup
-        s.setup = s.job = None
     s.group = next(g for g, names in GROUPS.items() if exercise in names)
     s.exercise = exercise
     s.next_page = page
@@ -317,7 +325,6 @@ def results(job, saved):
                                     float(s.get("load_kg",0)), step=0.5, key="result"+job.id)
     if job.frames:
         s.recent[job.id] = row
-    if job.frames:
         st.subheader("Partial results" if job.stop or job.error else "Workout summary")
     if row["reps"] and row["reps"][-1]["issues"]:
         st.error("Last rep · " + " · ".join(row["reps"][-1]["issues"]))
@@ -332,6 +339,8 @@ def results(job, saved):
                 s.setup["server_tracking"] = True
                 start()
                 st.rerun()
+        if MOBILE and job.live and st.button("Upload a recording instead", width="stretch"):
+            choose_exercise(job.exercise, "Video analysis")
         st.button("Retry", on_click=start)
         if st.button("Back to setup"):
             job.folder.cleanup()
@@ -342,7 +351,7 @@ def results(job, saved):
         with st.columns([2,1])[0]:
             video = job.output.read_bytes()
             st.video(video)
-            st.download_button("Download annotated MP4", video, "LeoGIR.mp4", "video/mp4")
+            st.download_button("Download annotated MP4", video, "LeoGIR.mp4", "video/mp4", on_click="ignore")
     if not job.tracked:
         st.warning("No matching joints detected. Try a wider view or select Auto for the side.")
     details(row)
@@ -375,8 +384,14 @@ def setup(live):
         if st.button("Return to last results"):
             s.job, s.setup = s.pop("review"), s.pop("review_setup")
             st.rerun()
+    if live and MOBILE:
+        st.info("We recommend video analysis on phones. Record your set first to avoid live camera lag.")
+        if st.button("Switch to video analysis", width="stretch", icon=":material/movie:"):
+            choose_exercise(s.get("exercise", "Squat"), "Video analysis")
     upload = None
     if not live:
+        if MOBILE:
+            st.caption("Record one set with your phone camera. Keep your full movement in view, including the start and finish.")
         if REMOTE:
             st.caption("Your clip is uploaded to the server for analysis. Use a short recording under 120 MB.")
         upload = st.file_uploader("Upload a workout clip", type=["mp4","mov","avi","webm"])
@@ -417,7 +432,6 @@ def setup(live):
             facing = "user" if st.radio("Camera", ["Front", "Rear"], horizontal=True) == "Front" else "environment"
     server_tracking = False
     if live and REMOTE:
-        st.caption("On slower phones, keep Low CPU mode on. For fast sets, record a clip and use Video analysis.")
         server_tracking = st.toggle("Use server tracking", help="For phones that cannot run MediaPipe locally.")
         if server_tracking:
             st.caption("Small camera images are sent to LeoGIR for analysis. They are not saved to your account.")
@@ -448,15 +462,15 @@ def setup(live):
 
 
 @st.cache_data(show_spinner=False)
-def lion_image():
+def lion_image(compact=False):
     # Send the artwork with the sign-in page, independent of the static URL.
-    png = (ROOT / "static/axis-512.png").read_bytes()
+    png = (ROOT / "static" / ("axis-192.png" if compact else "axis-512.png")).read_bytes()
     return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
 def hero():
-    lion = f'<img src="{lion_image()}" alt="LeoGIR lion" width="512" height="512">'
-    sparks = "".join(f'<i style="--x:{(i*37)%99}%;--t:{4+i%5}s;--d:-{i*.64}s"></i>' for i in range(22))
+    lion = f'<img src="{lion_image(MOBILE)}" alt="LeoGIR lion" width="512" height="512">'
+    sparks = "".join(f'<i style="--x:{(i*37)%99}%;--t:{4+i%5}s;--d:-{i*.64}s"></i>' for i in range(5 if MOBILE else 22))
     st.html(f"""
     <div class="ax-hero">
       <div class="ax-art">{lion}</div>
@@ -481,12 +495,15 @@ def hero():
 def home(saved):
     hero()
     st.html(f'<div class="ax-section"><strong>Start a set</strong><small>{len(EXERCISES)} exercises · {len(GROUPS)} groups</small></div>')
-    for col, (page, label, icon) in zip(st.columns(3), [
-        ("Live workout","Train live",":material/videocam:"),
-        ("Video analysis","Review a video",":material/movie:"),
-        ("AI coach","Ask the coach",":material/forum:")]):
+    live = ("Live workout","Train live",":material/videocam:")
+    video = ("Video analysis","Analyze a video",":material/movie:")
+    if MOBILE:
+        st.caption("Recommended on phones · Record your set first, then upload it to avoid live camera lag.")
+    actions = [video, live] if MOBILE else [live, video]
+    actions.append(("AI coach","Ask the coach",":material/forum:"))
+    for col, (page, label, icon) in zip(st.columns(3), actions):
         col.button(label, key="home"+page, on_click=go, args=(page,), width="stretch", icon=icon,
-                   type="primary" if page=="Live workout" else "secondary")
+                   type="primary" if page == PREFERRED else "secondary")
     today = [r for r in saved if r["date"][:10]==str(TODAY)]
     plan = s.plans.get(str(TODAY), [])
     count = sum(progress(item, today) for item in plan)
@@ -503,12 +520,14 @@ def home(saved):
     options = GROUPS[category]
     chosen = st.selectbox(f"{len(options)} exercises", options)
     st.caption(f"{VIEWS[chosen]} view · {EXERCISES[chosen][1]}° to {EXERCISES[chosen][2]}°")
-    left, right = st.columns(2)
-    for col, page, text in [(left,"Live workout","Train"),(right,"Video analysis","Upload")]:
+    for col, action in zip(st.columns(2), actions[:2]):
+        page = action[0]
+        text = "Upload" if page == "Video analysis" else "Train"
         if col.button(f"{text} · {chosen}", width="stretch"):
             choose_exercise(chosen, page)
     if not CONFIGURED:
         features()
+    st.button("User guide", on_click=go, args=("User guide",), width="stretch", icon=":material/menu_book:")
     with st.expander("Install on your phone"):
         st.write("Open the hosted link in your phone browser. In Chrome choose Install app or Add to Home screen. On iPhone, use Safari → Share → Add to Home Screen. Keep an internet connection while training.")
 
@@ -541,6 +560,19 @@ def account_setup():
         st.code("\n".join(f'{key} = "..."' for key in missing), language="toml")
 
 
+def user_guide():
+    st.markdown((ROOT / "USER_GUIDE.md").read_text(encoding="utf-8"))
+
+
+def footer():
+    st.html("""
+    <footer class="ax-footer">
+      <span>Developed by <strong>Sahil Gurav</strong></span>
+      <a href="https://www.linkedin.com/in/sahil-gurav-51a208351" target="_blank" rel="noopener noreferrer">LinkedIn</a>
+      <a href="https://github.com/sahilgurav98" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </footer>""")
+
+
 def welcome():
     hero()
     features()
@@ -556,7 +588,7 @@ def welcome():
         if new:
             st.caption("Use 3–24 letters, digits or underscores for your username and at least 12 characters for your password.")
         else:
-            remember = st.checkbox("Keep me signed in for 8 hours", value=True,
+            remember = st.checkbox(f"Keep me signed in for {accounts.SESSION_DAYS} days", value=True,
                                    help="Turn this off on a shared device.")
         if st.form_submit_button(mode, type="primary", width="stretch"):
             try:
@@ -609,8 +641,13 @@ def my_day():
     totals(rows)
     if rows or plan:
         name = s.account["name"] if s.account else "Local session"
-        st.download_button("Download daily PDF", day_report(day, s.saved, plan, name),
-                           f"LeoGIR-{day}.pdf", "application/pdf", icon=":material/download:")
+        # The same report can be reused while editing the form below.
+        report_key = (day, name, rows, plan)
+        if s.get("report_key") != report_key:
+            s.daily_pdf = day_report(day, rows, plan, name)
+            s.report_key = report_key
+        st.download_button("Download daily PDF", s.daily_pdf,
+                           f"LeoGIR-{day}.pdf", "application/pdf", on_click="ignore", icon=":material/download:")
     if plan:
         total = sum(p["sets"] for p in plan)
         done = sum(progress(p, rows) for p in plan)
@@ -621,8 +658,8 @@ def my_day():
                 desc, train, remove = st.columns([4,1.5,1.5])
                 desc.markdown(f"**{name}** · {progress(item,rows)}/{item['sets']} sets")
                 desc.caption(f"{item['reps']} reps per set · {item['kg']:g} kg")
-                if train.button("Train",key="train"+name,disabled=day != str(TODAY)):
-                    choose_exercise(name,"Live workout")
+                if train.button("Upload" if MOBILE else "Train",key="train"+name,disabled=day != str(TODAY)):
+                    choose_exercise(name, PREFERRED)
                 if remove.button("Remove",key="remove"+name):
                     update_plan(day, [p for p in plan if p["exercise"]!=name])
     st.subheader("Log or plan")
@@ -736,13 +773,16 @@ if s.pop("logout_warning",False):
 if not s.account and (CONFIGURED or REMOTE or any(os.getenv(k) for k in accounts.SETTINGS)):
     with st.container():
         welcome()
+        with st.expander("User guide"):
+            user_guide()
+        footer()
     st.stop()
 if "next_page" in s:
     go(s.pop("next_page"))
 active = s.job is not None and not s.job.done
 with st.sidebar:
     st.html('<div class="ax-brand"><img src="./app/static/axis-192.png?v=lion-2" alt="">LeoGIR</div>')
-    st.radio("Workspace", ["Home","My day","Live workout","Video analysis","Progress","AI coach","History"],
+    st.radio("Workspace", ["Home","My day","Live workout","Video analysis","Progress","AI coach","History","User guide"],
              key="page", disabled=active, label_visibility="collapsed")
     st.divider()
     st.toggle("Spoken feedback", key="voice", on_change=cancel_audio)
@@ -763,6 +803,7 @@ with st.sidebar:
             logout()
         if st.button("Sync history", disabled=active):
             s.loaded = False
+            s.pop("report_key", None)
     else:
         st.caption("Local mode · This PC only")
         account_setup()
@@ -802,7 +843,9 @@ if s.page == "Home":
     home(saved)
 else:
     st.title(s.page)
-    if s.page == "My day":
+    if s.page == "User guide":
+        user_guide()
+    elif s.page == "My day":
         my_day()
     elif s.page == "Progress":
         trends()
@@ -818,7 +861,7 @@ else:
             setup(live)
     elif not s.recent:
         st.info("Complete a workout to unlock your statistics and coaching.")
-        st.button("Start live workout", on_click=go, args=("Live workout",))
+        st.button("Analyze a video" if MOBILE else "Start live workout", on_click=go, args=(PREFERRED,))
     else:
         rows = sorted(s.recent.values(), key=lambda item:item["date"], reverse=True)
         selected = st.selectbox("Workout", rows,
@@ -834,3 +877,6 @@ else:
             coach_panel(selected)
 if s.page in ("History", "AI coach"):
     st.caption("Scores cover measured angles and timing only.")
+
+if not active:
+    footer()

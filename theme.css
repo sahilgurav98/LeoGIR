@@ -81,3 +81,16 @@ h1{font-size:clamp(2.4rem,5vw,4.3rem)!important}
 .ax-intro b{font: bold 11px monospace;color:#f24759;letter-spacing:.1em}
 .ax-intro h3{font-size:24px!important;margin:10px 0!important;padding:0!important}
 @media(max-width:760px){.ax-intro{grid-template-columns:1fr}.ax-intro section{padding:14px}.ax-intro h3{font-size:21px!important}}
+
+.ax-footer{display:flex;align-items:center;justify-content:center;gap:6px 20px;flex-wrap:wrap;
+  border-top:1px solid #8884;margin-top:2rem;padding:20px 0;font-size:14px}
+.ax-footer a{color:inherit;text-decoration:underline;text-underline-offset:4px;text-decoration-color:#df2638}
+.ax-footer a:hover{color:#df2638}
+@media(max-width:760px){
+  .ax-footer span{width:100%;text-align:center}
+  .ax-footer a{display:inline-flex;align-items:center;min-height:44px}
+  .ax-art img{filter:none;animation:axEnter .5s ease-out}
+  .ax-art:after,.ax-sparks{display:none}
+  .ax-hero{min-height:345px}
+  .ax-art{width:190px}
+}
