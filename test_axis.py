@@ -67,6 +67,23 @@ class Tests(unittest.TestCase):
             self.assertIsNone(reopened.session_state["account"])
             local.assert_not_called()
 
+    @patch.dict(os.environ, SUPABASE_URL="https://abc.supabase.co",
+                SUPABASE_PUBLISHABLE_KEY="publishable", SUPABASE_SECRET_KEY="server",
+                AXIS_BROWSER="1")
+    def test_auth_forms_without_session_days(self):
+        from streamlit.testing.v1 import AppTest
+        # Simulate a Cloud rerun with the previous accounts module still loaded.
+        with patch.dict(vars(accounts)), patch("browser.login_storage", return_value={"ok":True, "ticket":""}):
+            vars(accounts).pop("SESSION_DAYS", None)
+            app = AppTest.from_file("app.py", default_timeout=60).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.button[0].label, "Sign in")
+            self.assertTrue(app.checkbox[0].value)
+            app.radio[0].set_value("Create account").run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.button[0].label, "Create account")
+            self.assertFalse(app.checkbox)
+
     def test_remembered_session_expires(self):
         self.assertEqual(accounts.SESSION_SECONDS, 7 * 24 * 60 * 60)
         with patch.object(accounts, "time", return_value=100) as clock:

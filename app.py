@@ -588,7 +588,7 @@ def welcome():
         if new:
             st.caption("Use 3–24 letters, digits or underscores for your username and at least 12 characters for your password.")
         else:
-            remember = st.checkbox(f"Keep me signed in for {accounts.SESSION_DAYS} days", value=True,
+            remember = st.checkbox("Keep me signed in on this device", value=True,
                                    help="Turn this off on a shared device.")
         if st.form_submit_button(mode, type="primary", width="stretch"):
             try:
