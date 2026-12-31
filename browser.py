@@ -102,8 +102,8 @@ def preview(job):
         job.send_model = False
         job.model_sent = True
     rules = dict(start=job.counter.start, target=job.counter.target, names=JOINTS,
-                 countdown=COUNTDOWN, minAlignment=movement.MIN_ALIGNMENT, maxGap=movement.MAX_GAP,
-                 smoothing=movement.SMOOTHING, minSeconds=movement.MIN_SECONDS,
+                 countdown=COUNTDOWN, check=job.counter.check, maxGap=movement.MAX_GAP,
+                 smoothing=movement.SMOOTHING, minSeconds=job.counter.check["seconds"],
                  alignmentSeconds=movement.ALIGNMENT_SECONDS, minTravel=movement.MIN_TRAVEL,
                  targetTolerance=movement.TARGET_TOLERANCE, returnTolerance=movement.RETURN_TOLERANCE,
                  warningSeconds=movement.WARNING_SECONDS)

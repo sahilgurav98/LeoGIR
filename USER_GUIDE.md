@@ -13,7 +13,7 @@ Create an account with a username, an email address and a password. Confirm your
 1. On **Home**, choose the exercise in the exercise library. Check the suggested camera angle and tap **Upload**.
 2. Keep the camera still. Show one person, including the joints that move. For a squat, film from the side with your hips, knees and ankles visible. Include the starting position and the last return to standing.
 3. Choose a short MP4, MOV, AVI or WebM file under 120 MB. The clip goes to the server for analysis. If a recording won't open, export it as an H.264 MP4.
-4. Confirm the exercise and preview. Use **Auto** for the side, or choose the working side for a single-arm or single-leg movement. Enter total external load. Two 10 kg dumbbells count as 20 kg. Enter 0 for bodyweight.
+4. Confirm the exercise and preview. Open **What LeoGIR checks** to see the posture and timing checks. Keep every listed joint visible on the same side. Use **Auto** for the side, or choose the working side for a single-arm or single-leg movement. Enter total external load. Two 10 kg dumbbells count as 20 kg. Enter 0 for bodyweight.
 5. Tap **Analyze video**. Keep the tab open. Review the overlay and rep breakdown, download the silent annotated MP4 if you want it, then tap **Save results**.
 
 Saved history contains workout statistics. Download the annotated clip before replacing the workout or refreshing. A remembered sign-in does not preserve an unfinished workout.
@@ -28,7 +28,7 @@ Choose **Live workout**, set the target, open the camera and allow access. Stand
 
 ### 4. Read your results
 
-A rep starts when you move away from the starting position and finishes when you return. Red marks a detected issue such as short range, a fast rep or hip alignment on supported exercises. Review the video before drawing conclusions, especially when tracking was low.
+A rep starts when you move away from the starting position and finishes when you return. The border turns red during a sustained posture issue, such as upper-arm drift on a curl or a hip alignment change on a push-up. Short range and fast reps are flagged when you return. If the camera loses a required joint, the check pauses. A single noisy frame does not count as a rep. Review the video before drawing conclusions, especially when tracking was low.
 
 **Form score** is the percentage of measured attempts that passed the checks. For example, 8 passes out of 10 attempts gives 80%. Manual sets have no form score. LeoGIR checks selected angles and timing. It cannot verify every aspect of technique.
 

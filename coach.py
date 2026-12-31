@@ -8,12 +8,9 @@ from pathlib import Path
 
 import requests
 
+from movement import CUES
+
 DB = Path(__file__).with_name("workouts.sqlite3")
-CUES = {
-    "Fast rep": "Slow down on the return.",
-    "Short range": "Short rep. Check your range.",
-    "Hip alignment": "Keep your shoulders, hips and knees in line.",
-}
 
 
 def speech_text(text):

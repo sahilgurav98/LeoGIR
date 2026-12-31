@@ -132,15 +132,15 @@ export default function ({parentElement, data, setStateValue}) {
     const offset = feedback.side === "Right" || (feedback.side === "Auto" &&
       data.joint.some(i => !points[i]) && data.joint.every(i => points[i+1])) ? 1 : 0;
     const joint = data.joint.map(i => i+offset);
-    const flagged = feedback.warning === "Hip alignment" ? data.alignment : data.joint;
+    const flagged = feedback.warning === data.rules.check.warning ? data.alignment : data.joint;
     const red = feedback.warning && flagged && flagged.every(i=>points[i+offset]);
     const highlight = red ? flagged.map(i=>i+offset) : [];
     if (red) {
       ctx.strokeStyle = "#ff243e";
       ctx.lineWidth = Math.max(8, w/55);
-      ctx.strokeRect(0,0,w,h);
       ctx.fillStyle = "#ac0b24";
       ctx.fillRect(0,0,w,Math.max(34,w/14));
+      ctx.strokeRect(0,0,w,h);
       ctx.fillStyle = "white";
       ctx.font = "bold " + Math.max(16,w/26) + "px sans-serif";
       ctx.fillText(feedback.warning,12,Math.max(23,w/20));

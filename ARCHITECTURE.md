@@ -84,7 +84,7 @@ Perpendicular vectors give 90°. A straight line gives 180°. Very short segment
 
 ## 4. Turn angles into attempts
 
-Each preset specifies the landmark triple, start, target and optional alignment triple. Normalize the smoothed angle using (angle − start) / (target − start). A squat from 160° to 100° and a press from 90° to 155° both travel from 0 to 1. For a squat at 130°, travel is 0.5.
+Each preset specifies the landmark triple, start, target and a second posture measurement. Three landmarks define a joint angle. Two landmarks define a segment tilt from vertical, folded into 0 to 90 degrees for either camera side. Missing or overlapping points pause analysis instead of passing the check. Normalize the smoothed angle using (angle − start) / (target − start). A squat from 160° to 100° and a press from 90° to 155° both travel from 0 to 1. For a squat at 130°, travel is 0.5.
 
 ```mermaid
 stateDiagram-v2
@@ -98,9 +98,9 @@ stateDiagram-v2
   Return --> FindStart: Tracking gap
 ```
 
-A full cycle ends on return. Reaching the target alone does not increment the count. The largest travel value is the peak. Below 35% the motion is ignored. At 35% or more it is an attempt. Falling more than 2 degrees short of the target earns a short-range flag. This small tolerance accounts for smoothing at the endpoint. A value over 100% means the measured angle passed the preset target. It earns no extra credit.
+A full cycle ends on return. Reaching the target alone does not increment the count. The peak is the largest travel confirmed by two consecutive raw samples. This rejects single-frame spikes while the smoothed angle still controls entry and return. Below 35% the motion is ignored. At 35% or more it is an attempt. Falling more than 2 degrees short of the target earns a short-range flag. This small tolerance accounts for smoothing at the endpoint. A value over 100% means the measured angle passed the preset target. It earns no extra credit.
 
-A duration under 0.8 seconds adds a fast-rep flag. Push-ups also check shoulder–hip–knee alignment. The alignment must stay below 150 degrees for 0.2 seconds. Missing joints interrupt that timer. The affected joints and frame border turn red. Range and speed warnings appear at the end of the attempt and clear after 1.3 seconds or once the next movement begins. Other exercises currently check range and time only.
+Each movement profile specifies a minimum duration (default 0.8 seconds) and a second angle or segment tilt. Some checks apply only after a fraction of the expected range. For instance, a squat checks visible hip flexion after 65% knee travel. Leg extensions use thigh tilt instead. A continuous violation for at least 0.1 seconds turns the border and affected joints red. Missing landmarks clear the warning. A confirmed violation during the movement stays in that attempt's issues even after posture recovers. Short range and speed can only be finalized on return. Limits are configurable visual heuristics, not validated individual targets.
 
 A gap over 0.45 seconds discards an unfinished movement. Pausing the live camera clears the motion and repeats the countdown on resume. Pausing an uploaded file freezes its frame position and keeps the in-progress movement.
 
@@ -156,7 +156,7 @@ A thread pool handles requests and Windows speech. A Streamlit fragment checks t
 For example, add a standing single-leg band curl to the Legs group. First verify that the hip, knee and ankle remain visible from the side. In movement.py call add alongside the other presets.
 
 ```python
-add("Legs", KNEE, 160, 85, "Single-leg band curl")
+add("Legs", KNEE, 160, 85, "Single-leg band curl", (THIGH, 0, 35, "Thigh motion"))
 ```
 
 The selector and counter read that dictionary automatically. Treat 160° and 85° as example values. Test clips with different users and compare against manual labels. Run python -m unittest -v. The preset test includes the new entry automatically. Add cases for partial reps and tracking gaps. A timed plank would need a hold timer, since it has no return cycle.

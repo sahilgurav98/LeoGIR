@@ -5,7 +5,7 @@
 Leo represents the lion. GIR stands for **Grind It Right**.
 
 
-LeoGIR counts reps from live video or uploaded clips. Choose from 183 exercise presets across nine groups. Each preset measures one side and one main joint. Variations share rules where the motion is similar. Grip, load, equipment and exercise identity are not detected.
+LeoGIR counts reps from live video or uploaded clips. Choose from 183 exercise presets across nine groups. Each preset measures one side, a primary joint and a second posture angle or segment tilt. Variations share rules where the motion is similar. Grip, load, equipment and exercise identity are not detected.
 
 ## Sign-in and local preview
 
@@ -85,7 +85,7 @@ Each question is independent. No microphone is needed.
 
 Start with Auto for the camera side. Green dots and lines show visible body parts as soon as detection begins. Cyan lines highlight the exercise joints. The frame count includes setup, so you can see inference running before the countdown. If your knees or ankles are missing for squats, step back until they are in frame. For curls, include your shoulder, elbow and wrist. Begin counting from the displayed start angle.
 
-A red border and red joints show a measured form issue. Push-up alignment is checked during movement. Speed and short range are assessed on return. Missing landmarks pause the checks and clear the red highlight. Turn on Spoken feedback to preview the device voice and hear counts, corrective cues and coach replies. Stop voice cancels playback and mutes automatic speech until you turn the toggle back on. Play latest feedback still works on demand.
+A red border and red joints show a measured form issue. Open **What LeoGIR checks** to see which measurements, timing and camera view apply. After a sustained violation, the border turns red during the movement. An individual frame is insufficient to confirm a fault. Speed and short range are assessed on return. Missing landmarks pause the checks and clear the red highlight. Turn on Spoken feedback to preview the device voice and hear counts, corrective cues and coach replies. Stop voice cancels playback and mutes automatic speech until you turn the toggle back on. Play latest feedback still works on demand.
 
 Low CPU mode starts enabled. Browser live mode requests a 24 FPS preview while targeting 10 pose samples per second on a 384-pixel image. When detection takes over 120 ms, the app reduces the long edge to 320 pixels and skips stale frames. Actual speeds vary. Native and uploaded video analysis target 10 samples per second at 480 pixels. Turn it off during setup for fast movements or a higher-resolution export. A dedicated virtual environment is recommended because MediaPipe can import TensorFlow if already installed, increasing startup time and memory. LeoGIR does not require a separate TensorFlow installation.
 

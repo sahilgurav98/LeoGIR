@@ -17,7 +17,7 @@ import av
 import cv2
 import numpy as np
 
-from movement import CounterState, VISIBILITY, MIN_ALIGNMENT, MAX_GAP, angle, statistics
+from movement import CounterState, VISIBILITY, MAX_GAP, angle, statistics
 
 MODEL = Path(__file__).parent / "static" / "pose.task"
 model_lock = threading.Lock()
@@ -88,12 +88,18 @@ def missing_joints(points, counter, side):
 def measure(frame, points, counter, side):
     values = []
     for joint in (counter.joint, counter.alignment):
-        if not joint:
-            continue
         indices = [i + int(side == "Right") for i in joint]
         if any(i not in points for i in indices):
             return None, False
-        a, b, c = [points[i] for i in indices]
+        a, b = points[indices[0]], points[indices[1]]
+        # Fold a segment's angle to the vertical into 0..90 for either camera side.
+        if len(indices) == 2:
+            value = angle(a, b, (b[0], b[1]-100))
+            if value is None:
+                return None, False
+            values.append(min(value, 180-value))
+            continue
+        c = points[indices[2]]
         if frame is not None:
             for end in (a, c):
                 cv2.line(frame, b, end, (240, 215, 30), 4, cv2.LINE_AA)
@@ -103,7 +109,7 @@ def measure(frame, points, counter, side):
         if value is None:
             return None, False
         values.append(value)
-    return values[0], len(values) == 1 or values[1] >= MIN_ALIGNMENT
+    return values[0], counter.posture_ok(values[0], values[1])
 
 
 def video_info(container):
@@ -264,18 +270,19 @@ class Workout:
         else:
             if value is not None:
                 self.side = side
-            self.elapsed = self.elapsed + now - self.previous if self.live else now
+            self.elapsed = self.elapsed + (now - self.previous) if self.live else now
             self.frames += 1
             self.tracked += int(value is not None)
             self.status = self.counter.update(value, aligned, self.elapsed)
             self.warning = self.counter.warning
             if self.warning and frame is not None:
                 red = (52, 36, 244)  # OpenCV uses blue, green, red order.
-                joint = self.counter.alignment if self.warning=="Hip alignment" else self.counter.joint
-                a, b, c = [points[i + int(side=="Right")] for i in joint]
-                for end in (a,c):
-                    cv2.line(frame, b, end, red, 6, cv2.LINE_AA)
-                for point in (a,b,c):
+                posture = self.warning == self.counter.check["warning"]
+                joint = self.counter.alignment if posture else self.counter.joint
+                marked = [points[i + int(side=="Right")] for i in joint]
+                for a, b in zip(marked, marked[1:]):
+                    cv2.line(frame, a, b, red, 6, cv2.LINE_AA)
+                for point in marked:
                     cv2.circle(frame, point, 7, red, -1)
                 cv2.rectangle(frame, (0,0), (frame.shape[1]-1,frame.shape[0]-1), red, 8)
         if value is None:
@@ -302,6 +309,9 @@ class Workout:
         cv2.rectangle(frame, (0,0), (width,36), banner, -1)
         cv2.putText(frame, label, (8,25), cv2.FONT_HERSHEY_SIMPLEX, min(0.7,width/650),
                     (255,255,255), 1, cv2.LINE_AA)
+        if self.warning:
+            # Draw last so the text banner cannot cover the upper border.
+            cv2.rectangle(frame, (0,0), (width-1,frame.shape[0]-1), (52,36,244), 8)
         self.frame = frame
 
     def run_camera(self, detector):

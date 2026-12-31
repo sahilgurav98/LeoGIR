@@ -20,8 +20,8 @@ import streamlit as st
 
 from coach import CUES, advice, answer, history, local_plans, speak, speech_text
 from journal import daily_stats, by_day, manual_set, day_report, progress
-from movement import EXERCISES, GROUPS, VIEWS, KNEE, HIP, ELBOW
-from workout import Workout, clip_preview
+from movement import CHECKS, EXERCISES, GROUPS, VIEWS, KNEE, HIP, ELBOW
+from workout import JOINTS, Workout, clip_preview
 from browser import login_storage, install_metadata, preview, speak_browser, stop_browser
 
 ROOT = Path(__file__).parent
@@ -406,12 +406,23 @@ def setup(live):
     previous = s.get("exercise", "Squat")
     exercise = exercise_col.selectbox("Exercise", choices, index=choices.index(previous) if previous in choices else 0)
     s.exercise = exercise
-    joint, initial, target, _ = EXERCISES[exercise]
+    joint, initial, target, secondary = EXERCISES[exercise]
     focus = {KNEE:"Knee", ELBOW:"Elbow", HIP:"Hip"}.get(joint, "Shoulder")
     st.html(f"""<div class="ax-angle">
         <div><small>Camera</small><b>{VIEWS[exercise]}</b></div>
         <div><small>{focus} angle</small><b>{initial}° → {target}° → {initial}°</b></div>
         </div>""")
+    rule = CHECKS[exercise]
+    required = ", ".join(JOINTS[i] for i in sorted(set(joint + secondary)))
+    st.caption(f"Keep these points visible on one side: {required}.")
+    with st.expander("What LeoGIR checks"):
+        segment = " - ".join(JOINTS[i] for i in secondary)
+        measure = "tilt from vertical" if len(secondary) == 2 else "angle"
+        phase = f" after {rule['after']:.0%} of target travel" if rule["after"] else ""
+        st.write(f"**{rule['warning']}** checks the {segment} {measure}{phase}. "
+                 f"The estimated range is {rule['low']} to {rule['high']} degrees.")
+        st.write(f"Reps faster than {rule['seconds']:g} seconds are flagged. "
+                 "The camera estimates angles in one view. Grip, load and other joints are not scored.")
     side = st.radio("Side to track", ["Auto","Left","Right"], horizontal=True)
     if any(word in exercise.lower() for word in ("single", "one-arm", "split", "lunge", "climber", "knee drive")):
         st.caption("Select the working side. Only that side counts.")

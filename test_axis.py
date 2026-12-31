@@ -217,16 +217,22 @@ class Tests(unittest.TestCase):
         if not shutil.which("node"):
             self.skipTest("Node is optional for browser motion checks")
         cases = []
-        for exercise in ("Squat", "Push-up", "Shoulder press"):
+        for exercise in ("Squat", "Push-up", "Shoulder press", "Leg extension", "Biceps curl", "Reverse lunge"):
             for step in (100, 160, 200):
                 job = workout.Workout(exercise, "Auto", 5, browser=True)
                 self.addCleanup(job.folder.cleanup)
                 with patch.object(browser, "camera") as camera, patch.object(browser.st, "session_state", {}):
                     browser.preview(job)
                     config = camera.call_args.kwargs["data"]
-                if exercise == "Squat":
-                    start = {24:(90,20),26:(90,100),28:(90,180)}
-                    target = {**start,28:(170,100)}
+                if exercise == "Leg extension":
+                    start = {23:(30,40),25:(100,40),27:(100,110)}
+                    target = {23:(100,10),25:(100,80),27:(100,150)}
+                elif exercise == "Biceps curl":
+                    start = {11:(60,50),13:(60,130),15:(60,200),23:(60,190)}
+                    target = {**start,13:(130,50),15:(70,80)}
+                elif exercise in ("Squat", "Reverse lunge"):
+                    start = {12:(90,10),24:(90,70),26:(90,130),28:(90,190)}
+                    target = {12:(40,40),24:(40,100),26:(100,100),28:(100,160)}
                 else:
                     start = {11:(60,50),13:(60,130),15:(60,200),23:(160,50),25:(260,50)}
                     target = {**start,15:(150,130),23:(160,180)}
@@ -450,6 +456,80 @@ for (const example of JSON.parse(require("fs").readFileSync(0,"utf8"))) {
         self.assertEqual(angle((0,10),(0,0),(0,-10)), 180)
         self.assertIsNone(angle((0,0),(0,0),(1,0)))
 
+    def test_posture_profiles(self):
+        from movement import CHECKS, CUES
+        for name, (joint, start, target, secondary) in EXERCISES.items():
+            with self.subTest(name=name):
+                rule = CHECKS[name]
+                self.assertIn(rule["warning"], CUES)
+                self.assertNotEqual(joint, secondary)
+                limit = 90 if len(secondary) == 2 else 180
+                good = (rule["low"] + rule["high"]) / 2
+                bad = limit if rule["high"] < limit else 0
+                counter = CounterState(name)
+                self.assertTrue(counter.posture_ok(target, good))
+                self.assertFalse(counter.posture_ok(target, bad))
+                for i, value in enumerate([start]*4 + [target]*12):
+                    counter.update(value, counter.posture_ok(value, bad), i/10)
+                self.assertEqual(counter.warning, rule["warning"])
+                self.assertFalse(counter.reps)
+                for i in range(16, 25):
+                    counter.update(start, True, i/10)
+                self.assertIn(rule["warning"], counter.reps[0]["issues"])
+
+    def test_squat_requires_hip_motion_and_visible_shoulder(self):
+        job = workout.Workout("Squat","Left",0,b"")
+        self.addCleanup(job.folder.cleanup)
+        start = {11:(90,10),23:(90,70),25:(90,130),27:(90,190)}
+        bent = {**start, 27:(150,130)}
+        frame = np.zeros((240,320,3),np.uint8)
+        for i, points in enumerate([start]*4+[bent]*4):
+            job.track(points, i/10, frame)
+        self.assertEqual(job.warning, "Hip motion")
+        self.assertFalse(job.counter.reps)
+        self.assertEqual(tuple(frame[100,0]), (52,36,244))
+        del bent[11]
+        job.track(bent,.8)
+        self.assertFalse(job.warning)
+        self.assertIn("shoulder",job.status)
+
+    @patch("workout.load_model", return_value=(MagicMock(), None))
+    def test_video_border_before_rep_finishes(self, model):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"curl.avi"
+            writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (320,240))
+            start = {11:(60,50),13:(60,130),15:(60,200),23:(60,190)}
+            drift = {**start,13:(130,50),15:(70,80)}
+            samples = [start]*6 + [drift]*10 + [start]*9
+            for _ in samples:
+                writer.write(np.zeros((240,320,3),np.uint8))
+            writer.release()
+            job = workout.Workout("Biceps curl","Left",0,path.read_bytes())
+            self.addCleanup(job.folder.cleanup)
+            with patch("workout.landmarks",side_effect=samples):
+                job.run()
+            self.assertIsNone(job.error)
+            self.assertEqual(job.counter.reps[0]["issues"], ["Arm drift"])
+            with av.open(str(job.output)) as video:
+                frames = [f.to_ndarray(format="rgb24") for f in video.decode(video=0)]
+            self.assertLess(frames[2][120,1,0], 80)
+            for y,x in [(1,160),(238,160),(120,1),(120,318)]:
+                red,green,blue = frames[9][y,x]
+                self.assertGreater(red, 170)
+                self.assertLess(max(green,blue), 110)
+
+    def test_single_spike_and_segment_tilt(self):
+        counter = CounterState("Squat")
+        for i,value in enumerate([170]*6+[70]+[170]*10):
+            counter.update(value, i!=6, i/10)
+        self.assertFalse(counter.reps)
+        self.assertFalse(counter.warning)
+        extension = CounterState("Leg extension")
+        seated = {23:(30,40),25:(100,40),27:(100,110)}
+        standing = {23:(100,10),25:(100,40),27:(140,40)}
+        self.assertEqual(workout.measure(None,seated,extension,"Left"), (90,True))
+        self.assertEqual(workout.measure(None,standing,extension,"Left"), (90,False))
+
     def test_presets(self):
         for name, (_, start, target, _) in EXERCISES.items():
             counter = CounterState(name)
@@ -481,8 +561,8 @@ for (const example of JSON.parse(require("fs").readFileSync(0,"utf8"))) {
             self.assertEqual(frame.shape, (240,320,3))
             self.assertEqual(fps, 10)
             self.assertAlmostEqual(duration, 2.4)
-            straight = {23:(90,20),25:(90,100),27:(90,180)}
-            squat = {**straight,27:(170,100)}
+            straight = {11:(90,10),23:(90,70),25:(90,130),27:(90,190)}
+            squat = {11:(40,40),23:(40,100),25:(100,100),27:(100,160)}
             with patch("workout.landmarks",side_effect=[straight]*5+[squat]*10+[straight]*9):
                 job.run()
             self.assertIsNone(job.error)
@@ -506,8 +586,8 @@ for (const example of JSON.parse(require("fs").readFileSync(0,"utf8"))) {
     def test_live(self):
         capture = Mock()
         capture.read.return_value = True, np.zeros((240,320,3), np.uint8)
-        straight = {24:(90,20),26:(90,100),28:(90,180)}
-        bottom = {**straight,28:(170,100)}
+        straight = {12:(90,10),24:(90,70),26:(90,130),28:(90,190)}
+        bottom = {12:(40,40),24:(40,100),26:(100,100),28:(100,160)}
         with patch("workout.time") as clock, patch("workout.load_model", return_value=(MagicMock(), None)), \
              patch("workout.cv2.VideoCapture",return_value=capture), \
              patch("workout.landmarks",side_effect=[straight]*38+[bottom]*10+[straight]*9):
